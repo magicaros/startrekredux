@@ -288,6 +288,10 @@ static int handle_emul_op(uint16_t op) {
             m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)audio_driver_close(a0, a1));
             return 1;
 
+        case EMUL_OP_AUDIO_COMP:
+            audio_driver_sdev_dispatch();
+            return 1;
+
         default:
             kprintf("  [EMUL_OP] Unhandled 0x%04X @ PC=0x%08X\n",
                     op, m68k_get_reg(NULL, M68K_REG_PPC));
@@ -439,6 +443,8 @@ static int handle_aline_trap(uint16_t op) {
                                 gtab, old_ram, old_lram, MAC_RAM_SIZE, old_edisk, fixed_cnt);
                     }
                 }
+                /* Register our Sound Manager 3.x 'sdev' Built-in Sound Output Component */
+                audio_driver_request_sdev_register();
             }
         }
     } else if (op == 0xA8A1U) {

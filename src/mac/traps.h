@@ -29,6 +29,7 @@
 #define EMUL_OP_AUDIO_CONTROL   0x7131U
 #define EMUL_OP_AUDIO_STATUS    0x7132U
 #define EMUL_OP_AUDIO_CLOSE     0x7133U
+#define EMUL_OP_AUDIO_COMP      0x7134U
 
 const char *mac_aline_trap_name(uint16_t trap_word);
 

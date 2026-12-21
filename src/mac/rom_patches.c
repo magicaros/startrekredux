@@ -338,6 +338,67 @@ bool rom_patches_apply(void) {
     rom_write_be16(rom, 0x0E76AAU, 0x4E75U); /* rts */
     rom_write_be16(rom, 0x0E76B0U, 0x60FEU); /* bra.s * */
 
+    /* Place Sound Manager 3.x 'sdev' Component trampolines in unused zero-padding
+     * at ROM+0x0CA200..0x0CA29A (1992-byte zero block safely outside DeclROM CRC):
+     *   0x0CA200: 'sdev' ComponentRoutineUPP (EMUL_OP_AUDIO_COMP + optional _PtrToHand)
+     *   0x0CA240: RegisterComponent trampoline (called once post-_Launch)
+     *   0x0CA280: SoundComponentGetSourceData pull trampoline (called on VBL) */
+    rom_write_be16(rom, 0x0CA200U, EMUL_OP_AUDIO_COMP);
+    rom_write_be16(rom, 0x0CA202U, 0x4A81U); /* tst.l d1 */
+    rom_write_be16(rom, 0x0CA204U, 0x670EU); /* beq.s +14 -> 0x0CA214 */
+    rom_write_be16(rom, 0x0CA206U, 0x2F09U); /* move.l a1, -(sp) */
+    rom_write_be16(rom, 0x0CA208U, 0x2001U); /* move.l d1, d0 */
+    rom_write_be16(rom, 0x0CA20AU, 0xA9E3U); /* _PtrToHand */
+    rom_write_be16(rom, 0x0CA20CU, 0x225FU); /* move.l (sp)+, a1 */
+    rom_write_be16(rom, 0x0CA20EU, 0x2348U); /* move.l a0, 2(a1) */
+    rom_write_be16(rom, 0x0CA210U, 0x0002U);
+    rom_write_be16(rom, 0x0CA212U, 0x7000U); /* moveq #0, d0 */
+    rom_write_be16(rom, 0x0CA214U, 0x205FU); /* move.l (sp)+, a0 */
+    rom_write_be16(rom, 0x0CA216U, 0x508FU); /* addq.l #8, sp */
+    rom_write_be16(rom, 0x0CA218U, 0x2E80U); /* move.l d0, (sp) */
+    rom_write_be16(rom, 0x0CA21AU, 0x4ED0U); /* jmp (a0) */
+
+    rom_write_be16(rom, 0x0CA240U, 0x2F09U); /* move.l a1, -(sp)         ; save cd ptr */
+    rom_write_be16(rom, 0x0CA242U, 0xA9E3U); /* _PtrToHand (A0=name, D0=9 -> A0=nameHdl) */
+    rom_write_be16(rom, 0x0CA244U, 0x225FU); /* move.l (sp)+, a1         ; restore cd ptr */
+    rom_write_be16(rom, 0x0CA246U, 0x598FU); /* subq.l #4, sp            ; Component return slot */
+    rom_write_be16(rom, 0x0CA248U, 0x2F09U); /* move.l a1, -(sp)         ; ComponentDescription *cd */
+    rom_write_be16(rom, 0x0CA24AU, 0x2F3CU); /* move.l #$408CA200, -(sp) ; ComponentRoutineUPP */
+    rom_write_be32(rom, 0x0CA24CU, MAC_ROM_BASE + 0x0CA200U);
+    rom_write_be16(rom, 0x0CA250U, 0x3F3CU); /* move.w #1, -(sp)         ; global = 1 */
+    rom_write_be16(rom, 0x0CA252U, 0x0001U);
+    rom_write_be16(rom, 0x0CA254U, 0x2F08U); /* move.l a0, -(sp)         ; Handle componentName */
+    rom_write_be16(rom, 0x0CA256U, 0x42A7U); /* clr.l -(sp)              ; Handle componentInfo = NULL */
+    rom_write_be16(rom, 0x0CA258U, 0x42A7U); /* clr.l -(sp)              ; Handle componentIcon = NULL */
+    rom_write_be16(rom, 0x0CA25AU, 0x7001U); /* moveq #1, d0             ; RegisterComponent */
+    rom_write_be16(rom, 0x0CA25CU, 0xA82AU); /* _ComponentDispatch */
+    rom_write_be16(rom, 0x0CA25EU, 0x201FU); /* move.l (sp)+, d0         ; d0 = Component */
+    rom_write_be16(rom, 0x0CA260U, 0x23C0U); /* move.l d0, (PV_AUDIO_SDEV_COMP).l */
+    rom_write_be32(rom, 0x0CA262U, MAC_PV_AREA_BASE + 0x3A80U);
+    rom_write_be16(rom, 0x0CA266U, 0x4E75U); /* rts */
+
+    rom_write_be16(rom, 0x0CA2A0U, 0x598FU); /* subq.l #4, sp (ComponentResult return slot) */
+    rom_write_be16(rom, 0x0CA2A2U, 0x2F08U); /* move.l a0, -(sp) (ComponentInstance ti) */
+    rom_write_be16(rom, 0x0CA2A4U, 0x2F09U); /* move.l a1, -(sp) (SoundComponentDataPtr *sourceData) */
+    rom_write_be16(rom, 0x0CA2A6U, 0x2F3CU); /* move.l #$00040004, -(sp) (paramSize=4, sel=4) */
+    rom_write_be32(rom, 0x0CA2A8U, 0x00040004U);
+    rom_write_be16(rom, 0x0CA2ACU, 0x7000U); /* moveq #0, d0 (CallComponent) */
+    rom_write_be16(rom, 0x0CA2AEU, 0xA82AU); /* _ComponentDispatch */
+    rom_write_be16(rom, 0x0CA2B0U, 0x201FU); /* move.l (sp)+, d0 */
+    rom_write_be16(rom, 0x0CA2B2U, 0x23C0U); /* move.l d0, (PV_AUDIO_SDATA_RES).l */
+    rom_write_be32(rom, 0x0CA2B4U, MAC_PV_AREA_BASE + 0x3A88U);
+    rom_write_be16(rom, 0x0CA2B8U, 0x4E75U); /* rts */
+
+    /* 0x0CA2C0: pascal Boolean SoundParamProc(SoundParamBlockPtr *pb) trampoline
+     * Input: A0 = &pb (pointer to SoundParamBlockPtr), A1 = proc address */
+    rom_write_be16(rom, 0x0CA2C0U, 0x558FU); /* subq.l #2, sp (Boolean return slot) */
+    rom_write_be16(rom, 0x0CA2C2U, 0x2F08U); /* move.l a0, -(sp) (SoundParamBlockPtr *pb) */
+    rom_write_be16(rom, 0x0CA2C4U, 0x4E91U); /* jsr (a1) */
+    rom_write_be16(rom, 0x0CA2C6U, 0x301FU); /* move.w (sp)+, d0 (Boolean result) */
+    rom_write_be16(rom, 0x0CA2C8U, 0x33C0U); /* move.w d0, (PV_AUDIO_CB_RES).l */
+    rom_write_be32(rom, 0x0CA2CAU, MAC_PV_AREA_BASE + 0x3A90U);
+    rom_write_be16(rom, 0x0CA2CEU, 0x4E75U); /* rts */
+
     /*
      * 3j. Disable built-in Slot 0x09 DAFB/RBV/V8/TIM video sResources inside the
      *     Quadra ROM's internal Declaration ROM (Format Block @ rom_size - 20).

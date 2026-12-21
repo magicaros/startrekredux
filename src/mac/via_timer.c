@@ -6,6 +6,7 @@
 #include "boot/gdt_idt.h"
 #include "cpu/musashi/m68k.h"
 #include "drivers/serial.h"
+#include "mac/audio_driver.h"
 #include "mac/memory.h"
 #include "mac/time_mgr.h"
 
@@ -100,9 +101,10 @@ bool via_timer_service_pending_vbl(void) {
         mac_mem_write32(MAC_LM_TIME, secs + 1U);
     }
 
-    /* Tick Mac OS Time Manager tasks & VBLQueue (0x0160) (~16.625 ms per VBL) */
+    /* Tick Mac OS Time Manager tasks, VBLQueue (0x0160), and audio DMA ring (~16.625 ms per VBL) */
     time_mgr_tick_vbl();
     time_mgr_service_vbl_queue();
+    audio_driver_vbl_tick();
 
     /* Latch VIA1 VBL interrupt flag (bit 1) and assert 68040 Level-1 IRQ */
     g_via1_ifr |= 0x82U;

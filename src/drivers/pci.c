@@ -48,6 +48,13 @@ void pci_config_write16(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset,
     pci_config_write32(bus, slot, func, offset, cur);
 }
 
+void pci_config_write8(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint8_t val) {
+    uint32_t shift = (offset & 3U) * 8U;
+    uint32_t cur = pci_config_read32(bus, slot, func, offset);
+    cur = (cur & ~(0xFFU << shift)) | ((uint32_t)val << shift);
+    pci_config_write32(bus, slot, func, offset, cur);
+}
+
 void pci_enable_bus_master(const pci_device_t *dev) {
     if (!dev) {
         return;
@@ -137,6 +144,16 @@ const pci_device_t *pci_find_class(uint8_t class_code, uint8_t subclass, uint32_
     for (uint32_t i = start_idx; i < g_pci_count; i++) {
         if (g_pci_devs[i].class_code == class_code &&
             g_pci_devs[i].subclass == subclass) {
+            return &g_pci_devs[i];
+        }
+    }
+    return NULL;
+}
+
+const pci_device_t *pci_find_vendor_device(uint16_t vendor_id, uint16_t device_id, uint32_t start_idx) {
+    for (uint32_t i = start_idx; i < g_pci_count; i++) {
+        if (g_pci_devs[i].vendor_id == vendor_id &&
+            g_pci_devs[i].device_id == device_id) {
             return &g_pci_devs[i];
         }
     }

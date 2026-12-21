@@ -187,8 +187,8 @@ static void invoke_68k_callback_regs(uint32_t proc_addr, uint32_t d0_val,
     m68k_set_reg(M68K_REG_A1, a1_val);
     m68k_set_reg(M68K_REG_PC, proc_addr);
 
-    /* Execute until callback returns to sentinel (up to 65536 cycles) */
-    for (uint32_t step = 0; step < 512U; step++) {
+    /* Execute until callback returns to sentinel (up to 262144 cycles) */
+    for (uint32_t step = 0; step < 2048U; step++) {
         (void)m68k_execute(128);
         if (m68k_get_reg(NULL, M68K_REG_PC) == sentinel) {
             break;
@@ -201,6 +201,10 @@ static void invoke_68k_callback_regs(uint32_t proc_addr, uint32_t d0_val,
     }
     m68k_set_reg(M68K_REG_PC, saved_pc);
     m68k_set_reg(M68K_REG_SR, saved_sr);
+}
+
+void time_mgr_call_68k(uint32_t proc_addr, uint32_t d0_val, uint32_t a0_val, uint32_t a1_val) {
+    invoke_68k_callback_regs(proc_addr, d0_val, a0_val, a1_val);
 }
 
 static void invoke_68k_callback(uint32_t proc_addr, uint32_t a0_val, uint32_t a1_val) {

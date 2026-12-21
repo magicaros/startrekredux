@@ -8,6 +8,7 @@
 #include "drivers/io.h"
 #include "drivers/pci.h"
 #include "drivers/serial.h"
+#include "drivers/via_ac97.h"
 #include "libc/string.h"
 
 /* Sound Blaster 16 ISA I/O ports (base 0x220) */
@@ -162,7 +163,24 @@ static bool sb16_play_dma16(const int16_t *samples, uint32_t count, uint32_t rat
  * ======================================================================== */
 
 static bool ac97_init(void) {
-    const pci_device_t *dev = pci_find_class(0x04U, 0x01U, 0);
+    const pci_device_t *dev = NULL;
+    uint32_t search_idx = 0;
+    while ((dev = pci_find_class(0x04U, 0x01U, search_idx)) != NULL) {
+        /* Skip VIA VT8233/VT8235 (1106:3059) — handled by via_ac97.c */
+        if (!(dev->vendor_id == VIA_AC97_VENDOR_ID && dev->device_id == VIA_AC97_DEVICE_ID)) {
+            break;
+        }
+        /* Advance past this device in PCI table */
+        uint32_t count = pci_get_device_count();
+        search_idx = count;
+        for (uint32_t i = 0; i < count; i++) {
+            if (pci_get_device(i) == dev) {
+                search_idx = i + 1U;
+                break;
+            }
+        }
+        dev = NULL;
+    }
     if (!dev) {
         return false;
     }
@@ -207,29 +225,70 @@ static bool ac97_init(void) {
     return true;
 }
 
-static bool ac97_play_pcm16_mono(const int16_t *samples, uint32_t count, uint32_t rate) {
-    if (count == 0U) {
+static bool ac97_play_pcm16(const int16_t *samples, uint32_t frames, uint32_t rate, bool stereo) {
+    if (frames == 0U) {
         return false;
     }
-    /* Expand mono -> stereo interleaved for AC'97 PCM Out */
-    uint32_t max_mono = SOUND_DMA_MAX_SAMPLES / 2U;
-    if (count > max_mono) {
-        count = max_mono;
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        g_dma_pcm[i * 2U]      = samples[i];
-        g_dma_pcm[i * 2U + 1U] = samples[i];
+    if (rate == 0U) {
+        rate = 22050U;
     }
 
+    /* Determine actual codec output rate (44100 if VRA accepted, else 48000) */
+    uint32_t hw_rate = 48000U;
     uint16_t ext_id = inw((uint16_t)(g_ac97_nambar + 0x28U));
     if (ext_id & 0x0001U) {
-        outw((uint16_t)(g_ac97_nambar + 0x2CU), (uint16_t)rate);
+        outw((uint16_t)(g_ac97_nambar + 0x2AU), 0x0001U);
+        outw((uint16_t)(g_ac97_nambar + 0x2CU), 44100U);
+        if (inw((uint16_t)(g_ac97_nambar + 0x2CU)) == 44100U) {
+            hw_rate = 44100U;
+        }
+    }
+
+    /* Resample with 16.16 fixed-point linear interpolation into stereo interleaved g_dma_pcm */
+    uint32_t max_frames = SOUND_DMA_MAX_SAMPLES / 2U;
+    uint32_t out_frames = (uint32_t)(((uint64_t)frames * (uint64_t)hw_rate +
+                                      (uint64_t)(rate / 2U)) / (uint64_t)rate);
+    if (out_frames == 0U) {
+        return false;
+    }
+    if (out_frames > max_frames) {
+        out_frames = max_frames;
+    }
+
+    uint32_t step_fp = (uint32_t)(((uint64_t)rate << 16) / (uint64_t)hw_rate);
+    if (step_fp == 0U) {
+        step_fp = 0x00010000U;
+    }
+
+    uint32_t src_fp = 0U;
+    for (uint32_t i = 0; i < out_frames; i++) {
+        uint32_t idx0 = src_fp >> 16;
+        uint32_t frac = src_fp & 0xFFFFU;
+        if (idx0 >= frames) {
+            idx0 = frames - 1U;
+        }
+        uint32_t idx1 = (idx0 + 1U < frames) ? (idx0 + 1U) : idx0;
+
+        int32_t l0, r0, l1, r1;
+        if (stereo) {
+            l0 = samples[idx0 * 2U];
+            r0 = samples[idx0 * 2U + 1U];
+            l1 = samples[idx1 * 2U];
+            r1 = samples[idx1 * 2U + 1U];
+        } else {
+            l0 = r0 = samples[idx0];
+            l1 = r1 = samples[idx1];
+        }
+
+        g_dma_pcm[i * 2U]      = (int16_t)(l0 + (((l1 - l0) * (int32_t)frac) >> 16));
+        g_dma_pcm[i * 2U + 1U] = (int16_t)(r0 + (((r1 - r0) * (int32_t)frac) >> 16));
+        src_fp += step_fp;
     }
 
     memset(g_ac97_bdl, 0, sizeof(g_ac97_bdl));
     g_ac97_bdl[0].phys_addr    = (uint32_t)(uintptr_t)g_dma_pcm;
-    g_ac97_bdl[0].sample_count = (uint16_t)(count * 2U);
-    g_ac97_bdl[0].flags        = 0x4000U; /* BUP */
+    g_ac97_bdl[0].sample_count = (uint16_t)(out_frames * 2U);
+    g_ac97_bdl[0].flags        = 0x4000U; /* BUP: output silence after buffer ends */
 
     outb((uint16_t)(g_ac97_nabm + 0x1BU), 0x02U); /* Reset PO */
     for (uint32_t i = 0; i < 10000U && (inb((uint16_t)(g_ac97_nabm + 0x1BU)) & 0x02U); i++) {
@@ -244,6 +303,10 @@ bool sound_init(void) {
     g_sound_hw   = SOUND_HW_NONE;
     g_sound_irqs = 0;
 
+    if (via_ac97_init()) {
+        g_sound_hw = SOUND_HW_VIA_AC97;
+        return true;
+    }
     if (ac97_init()) {
         return true;
     }
@@ -251,7 +314,7 @@ bool sound_init(void) {
         return true;
     }
 
-    kprintf("[SOUND] No AC'97 or Sound Blaster 16 hardware detected (audio muted).\n");
+    kprintf("[SOUND] No VIA AC'97, Intel AC'97, or Sound Blaster 16 hardware detected (audio muted).\n");
     return false;
 }
 
@@ -261,20 +324,60 @@ sound_hw_t sound_get_hw(void) {
 
 const char *sound_get_hw_name(void) {
     switch (g_sound_hw) {
-        case SOUND_HW_SB16: return "Sound Blaster 16 (ISA)";
-        case SOUND_HW_AC97: return "Intel ICH AC'97 (PCI)";
-        default:            return "None";
+        case SOUND_HW_VIA_AC97: return "VIA VT8233/VT8235 Vinyl AC'97 (PCI)";
+        case SOUND_HW_AC97:     return "Intel ICH AC'97 (PCI)";
+        case SOUND_HW_SB16:     return "Sound Blaster 16 (ISA)";
+        default:                return "None";
     }
 }
 
-bool sound_play_pcm16_mono(const int16_t *samples, uint32_t sample_count, uint32_t sample_rate) {
-    if (g_sound_hw == SOUND_HW_SB16) {
-        return sb16_play_dma16(samples, sample_count, sample_rate);
+uint32_t sound_get_sample_rate(void) {
+    if (g_sound_hw == SOUND_HW_VIA_AC97) {
+        return via_ac97_get_sample_rate();
     }
     if (g_sound_hw == SOUND_HW_AC97) {
-        return ac97_play_pcm16_mono(samples, sample_count, sample_rate);
+        uint16_t ext_id = inw((uint16_t)(g_ac97_nambar + 0x28U));
+        return (ext_id & 0x0001U) ? 44100U : 48000U;
+    }
+    if (g_sound_hw == SOUND_HW_SB16) {
+        return 22050U;
+    }
+    return 0U;
+}
+
+bool sound_write_pcm(const int16_t *samples, uint32_t frames, uint32_t sample_rate, bool stereo) {
+    if (!samples || frames == 0U) {
+        return false;
+    }
+    if (g_sound_hw == SOUND_HW_VIA_AC97) {
+        return via_ac97_write_pcm(samples, frames, sample_rate, stereo);
+    }
+    if (g_sound_hw == SOUND_HW_AC97) {
+        return ac97_play_pcm16(samples, frames, sample_rate, stereo);
+    }
+    if (g_sound_hw == SOUND_HW_SB16) {
+        if (!stereo) {
+            return sb16_play_dma16(samples, frames, sample_rate);
+        }
+        /* Downmix stereo -> mono for SB16 single-cycle fallback */
+        uint32_t n = (frames > SOUND_DMA_MAX_SAMPLES) ? SOUND_DMA_MAX_SAMPLES : frames;
+        static int16_t mono_tmp[SOUND_DMA_MAX_SAMPLES];
+        for (uint32_t i = 0; i < n; i++) {
+            mono_tmp[i] = (int16_t)(((int32_t)samples[i * 2U] + (int32_t)samples[i * 2U + 1U]) >> 1);
+        }
+        return sb16_play_dma16(mono_tmp, n, sample_rate);
     }
     return false;
+}
+
+bool sound_play_pcm16_mono(const int16_t *samples, uint32_t sample_count, uint32_t sample_rate) {
+    return sound_write_pcm(samples, sample_count, sample_rate, false);
+}
+
+void sound_poll(void) {
+    if (g_sound_hw == SOUND_HW_VIA_AC97) {
+        via_ac97_poll();
+    }
 }
 
 uint32_t sound_get_irq_count(void) {

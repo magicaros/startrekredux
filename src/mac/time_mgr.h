@@ -23,4 +23,7 @@ uint32_t time_mgr_get_fired_count(void);
 /* Invoke genuine Mac OS _PostEvent (0xA02F) via immutable ROM trampoline */
 void time_mgr_post_event(uint16_t event_what, uint32_t event_msg);
 
+/* Invoke a 68k routine from top-level host context (outside m68k_execute) */
+void time_mgr_call_68k(uint32_t proc_addr, uint32_t d0_val, uint32_t a0_val, uint32_t a1_val);
+
 #endif /* STAR_TREK_MAC_TIME_MGR_H */

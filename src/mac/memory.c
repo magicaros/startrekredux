@@ -639,6 +639,9 @@ void m68k_write_memory_16(unsigned int address, unsigned int value) {
         uint32_t off = addr & 0x000FFFFFU;
         if (off < 0x04000U) {
             via_timer_write8(addr, (uint8_t)((value >> 8) & 0xFFU));
+        } else if (off >= 0x14000U && off < 0x16000U) {
+            audio_asc_write8(addr, (uint8_t)((value >> 8) & 0xFFU));
+            audio_asc_write8(addr + 1U, (uint8_t)(value & 0xFFU));
         }
         if (g_rom_overlay && off == 0x01E00U && ((value & 0x10U) == 0U)) {
             mac_memory_set_overlay(false);
@@ -673,6 +676,12 @@ void m68k_write_memory_32(unsigned int address, unsigned int value) {
     if (addr >= MAC_IO_BASE && addr <= MAC_IO_END) {
         log_io_access(true, 32, addr, (uint32_t)value);
         uint32_t off = addr & 0x000FFFFFU;
+        if (off >= 0x14000U && off < 0x16000U) {
+            audio_asc_write8(addr,      (uint8_t)((value >> 24) & 0xFFU));
+            audio_asc_write8(addr + 1U, (uint8_t)((value >> 16) & 0xFFU));
+            audio_asc_write8(addr + 2U, (uint8_t)((value >> 8)  & 0xFFU));
+            audio_asc_write8(addr + 3U, (uint8_t)(value         & 0xFFU));
+        }
         if (g_rom_overlay && off == 0x01E00U && ((value & 0x10U) == 0U)) {
             mac_memory_set_overlay(false);
         }

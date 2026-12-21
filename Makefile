@@ -49,6 +49,7 @@ C_SRCS   := src/kernel.c \
             src/drivers/ide.c \
             src/drivers/ahci.c \
             src/drivers/sound.c \
+            src/drivers/via_ac97.c \
             src/mac/memory.c \
             src/mac/rom_patches.c \
             src/mac/traps.c \
