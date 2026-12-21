@@ -4,7 +4,11 @@ LD      := ld
 AS      := nasm
 QEMU    := qemu-system-i386
 
+ifeq ($(RELEASE),1)
+BUILD_DIR   := build/release
+else
 BUILD_DIR   := build
+endif
 ISO_DIR     := $(BUILD_DIR)/isodir
 KERNEL      := $(BUILD_DIR)/kernel.elf
 ISO_IMAGE   := $(BUILD_DIR)/star_trek.iso
@@ -12,7 +16,7 @@ ROM_SRC     := assets/quadra.rom
 DISK_SRC    := assets/macos81.img
 
 MUSASHI_DIR  := src/cpu/musashi
-M68KMAKE     := $(BUILD_DIR)/host/m68kmake
+M68KMAKE     := build/host/m68kmake
 M68KOPS_C    := $(MUSASHI_DIR)/m68kops.c
 M68KOPS_H    := $(MUSASHI_DIR)/m68kops.h
 
@@ -22,6 +26,9 @@ CFLAGS  := -m32 -march=i486 -mno-mmx -mno-sse -mno-sse2 -mno-3dnow \
            -ffreestanding -fno-pic -fno-pie -fno-stack-protector \
            -nostdlib -nostdinc -isystem $(GCC_INC) -Isrc -I$(MUSASHI_DIR) \
            -O2 -Wall -Wextra
+ifeq ($(RELEASE),1)
+CFLAGS  += -DRELEASE_BUILD
+endif
 ASFLAGS := -f elf32
 LDFLAGS := -m elf_i386 -T linker.ld
 
@@ -61,9 +68,11 @@ C_SRCS   := src/kernel.c \
 OBJS := $(patsubst src/%.asm,$(BUILD_DIR)/%.o,$(ASM_SRCS)) \
         $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 
-.PHONY: all iso disk run clean
+.PHONY: all kernel.elf iso disk run clean
 
 all: $(KERNEL)
+
+kernel.elf: $(KERNEL)
 
 # Build m68kmake with the host 64-bit compiler
 $(M68KMAKE): $(MUSASHI_DIR)/m68kmake.c

@@ -329,10 +329,10 @@ bool rom_patches_apply(void) {
     }
 
     /* Place read-only 68k helpers in unused Quadra ROM padding (ROM+0x0E76A0..0x0E76B2):
-     *   0x0E76A0: _MemoryDispatch no-op (`moveq #0, D0; rts`)
+     *   0x0E76A0: _MemoryDispatch fallback (`moveq #-4, D0 (unimpErr); rts`)
      *   0x0E76A8: _PostEvent trampoline (`_PostEvent; rts`)
      *   0x0E76B0: immutable callback return sentinel (`bra.s *`) */
-    rom_write_be16(rom, 0x0E76A0U, 0x7000U); /* moveq #0, D0 (noErr) */
+    rom_write_be16(rom, 0x0E76A0U, 0x70FCU); /* moveq #-4, D0 (unimpErr) */
     rom_write_be16(rom, 0x0E76A2U, 0x4E75U); /* rts */
     rom_write_be16(rom, 0x0E76A8U, 0xA02FU); /* _PostEvent */
     rom_write_be16(rom, 0x0E76AAU, 0x4E75U); /* rts */

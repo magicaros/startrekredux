@@ -204,11 +204,43 @@ void disk_driver_init_backends(const multiboot_info_t *mbi) {
     g_ramdisk_sectors = 0;
     g_fat32_found     = false;
 
-    /* 1. Initialize real bare-metal storage controllers (IDE + AHCI) */
+    /* 1. Prefer a Multiboot module disk image (e.g. GRUB4DOS `module /macos81.img`, > 1 MB)
+     *    so we never probe or touch the host machine's physical Windows 98 FAT32 hard drive! */
+    if (mbi && (mbi->flags & MULTIBOOT_INFO_MODS) && mbi->mods_count > 1U) {
+        const multiboot_module_t *mods =
+            (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
+        for (uint32_t i = 0; i < mbi->mods_count; i++) {
+            const char *cmdline = mods[i].cmdline
+                                      ? (const char *)(uintptr_t)mods[i].cmdline
+                                      : "";
+            if (strstr(cmdline, "quadra.rom") != NULL) {
+                continue;
+            }
+            uint32_t size = mods[i].mod_end - mods[i].mod_start;
+            /* Disk images are strictly > 1 MB (quadra.rom is exactly 1 MB) */
+            if (size > (1024U * 1024U)) {
+                g_ramdisk_base    = (uint8_t *)(uintptr_t)mods[i].mod_start;
+                g_ramdisk_sectors = size / SECTOR_SIZE;
+                disk_volume_t cand;
+                if (probe_drive_for_hfs(DISK_BACKEND_RAMDISK, 0, g_ramdisk_sectors, &cand)) {
+                    g_boot_vol = cand;
+                } else {
+                    g_boot_vol.type          = DISK_BACKEND_RAMDISK;
+                    g_boot_vol.drive_idx     = 0;
+                    g_boot_vol.total_sectors = g_ramdisk_sectors;
+                }
+                kprintf("[DISK] Multiboot RAM disk preferred: \"%s\" (%u MB, physical HDD untouched)\n",
+                        cmdline, size / (1024U * 1024U));
+                return;
+            }
+        }
+    }
+
+    /* 2. Initialize real bare-metal storage controllers (IDE + AHCI) */
     (void)ide_init();
     (void)ahci_init();
 
-    /* 2. Scan physical/virtual IDE drives first for an HFS/APM volume */
+    /* 3. Scan physical/virtual IDE drives first for an HFS/APM volume */
     uint32_t ide_cnt = ide_get_drive_count();
     for (uint32_t i = 0; i < ide_cnt; i++) {
         const ide_drive_info_t *d = ide_get_drive(i);
@@ -220,7 +252,7 @@ void disk_driver_init_backends(const multiboot_info_t *mbi) {
         }
     }
 
-    /* 3. Scan SATA AHCI drives for an HFS/APM volume */
+    /* 4. Scan SATA AHCI drives for an HFS/APM volume */
     uint32_t ahci_cnt = ahci_get_drive_count();
     for (uint32_t i = 0; i < ahci_cnt; i++) {
         const ahci_drive_info_t *d = ahci_get_drive(i);
@@ -238,36 +270,6 @@ void disk_driver_init_backends(const multiboot_info_t *mbi) {
                 g_boot_vol.vol_name, (uint32_t)g_boot_vol.hfs_start_lba,
                 (uint32_t)(g_boot_vol.total_sectors / 2048ULL));
         return;
-    }
-
-    /* 4. Fall back to Multiboot RAM disk module (`macos81.img`) only if no physical HFS found */
-    if (mbi && (mbi->flags & MULTIBOOT_INFO_MODS) && mbi->mods_count > 1U) {
-        const multiboot_module_t *mods =
-            (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
-        for (uint32_t i = 0; i < mbi->mods_count; i++) {
-            const char *cmdline = mods[i].cmdline
-                                      ? (const char *)(uintptr_t)mods[i].cmdline
-                                      : "";
-            if (strstr(cmdline, "quadra.rom") != NULL) {
-                continue;
-            }
-            uint32_t size = mods[i].mod_end - mods[i].mod_start;
-            if (size >= SECTOR_SIZE * 4U) {
-                g_ramdisk_base    = (uint8_t *)(uintptr_t)mods[i].mod_start;
-                g_ramdisk_sectors = size / SECTOR_SIZE;
-                disk_volume_t cand;
-                if (probe_drive_for_hfs(DISK_BACKEND_RAMDISK, 0, g_ramdisk_sectors, &cand)) {
-                    g_boot_vol = cand;
-                } else {
-                    g_boot_vol.type          = DISK_BACKEND_RAMDISK;
-                    g_boot_vol.drive_idx     = 0;
-                    g_boot_vol.total_sectors = g_ramdisk_sectors;
-                }
-                kprintf("[DISK] Fallback Multiboot RAM disk attached: \"%s\" (%u KB)\n",
-                        cmdline, size / 1024U);
-                return;
-            }
-        }
     }
 
     /* 5. If an unformatted IDE/AHCI drive is present, expose it as raw media */
@@ -577,6 +579,14 @@ int16_t disk_driver_control(uint32_t pb_addr, uint32_t dce_addr) {
 int16_t disk_driver_status(uint32_t pb_addr, uint32_t dce_addr) {
     (void)dce_addr;
     uint16_t cs_code = mac_mem_read16(pb_addr + 26U);
+
+    if (cs_code == 0x4544U && mac_traps_is_post_launch()) { /* 'ED': post-Launch .EDisk RAM-disk size query */
+        for (uint32_t off = 28U; off < 50U; off += 2U) {
+            mac_mem_write16(pb_addr + off, 0U);
+        }
+        mac_mem_write16(pb_addr + 16U, 0U);
+        return 0;
+    }
 
     if (cs_code == DISK_CS_DRIVE_STATUS) {
         uint32_t st = pb_addr + 28U;

@@ -20,10 +20,32 @@
 #include "mac/via_timer.h"
 #include "mac/video_driver.h"
 
-#define QUADRA_ROM_EXPECTED_SIZE 1048576U /* 1 MB */
+#define QUADRA_ROM_EXPECTED_SIZE 1048576U     /* 1 MB */
+#define VIA_UMA_HOLE_START       0x1E000000ULL /* 480 MB */
+#define VIA_UMA_HOLE_END         0x20000000ULL /* 512 MB */
 
 extern uint8_t _kernel_start[];
 extern uint8_t _kernel_end[];
+
+static bool range_in_e820_available(const multiboot_info_t *mbi,
+                                    uint64_t start,
+                                    uint64_t end) {
+    if (!mbi || !(mbi->flags & MULTIBOOT_INFO_MEM_MAP) || end <= start) {
+        return false;
+    }
+    uint32_t offset = 0;
+    while (offset < mbi->mmap_length) {
+        const multiboot_mmap_entry_t *entry =
+            (const multiboot_mmap_entry_t *)(uintptr_t)(mbi->mmap_addr + offset);
+        if (entry->type == MULTIBOOT_MEMORY_AVAILABLE &&
+            start >= entry->addr &&
+            end <= (entry->addr + entry->len)) {
+            return true;
+        }
+        offset += entry->size + sizeof(entry->size);
+    }
+    return false;
+}
 
 static const char *mmap_type_name(uint32_t type) {
     switch (type) {
@@ -66,7 +88,7 @@ static bool inspect_multiboot_modules(const multiboot_info_t *mbi,
                                       uint32_t *rom_size_out) {
     kprintf("\n--- Multiboot Modules & Quadra ROM ---\n");
     if (!(mbi->flags & MULTIBOOT_INFO_MODS) || mbi->mods_count == 0) {
-        kprintf("  [ERROR] No Multiboot modules loaded!\n");
+        kprintf_always("  [ERROR] No Multiboot modules loaded!\n");
         return false;
     }
 
@@ -80,8 +102,17 @@ static bool inspect_multiboot_modules(const multiboot_info_t *mbi,
                                   ? (const char *)(uintptr_t)mods[i].cmdline
                                   : "";
         uint32_t size = mods[i].mod_end - mods[i].mod_start;
-        kprintf("  Module[%u]: start=0x%08x end=0x%08x size=%u bytes cmdline=\"%s\"\n",
-                i, mods[i].mod_start, mods[i].mod_end, size, cmdline);
+        bool in_avail = range_in_e820_available(mbi, mods[i].mod_start, mods[i].mod_end);
+        bool hits_uma = ((uint64_t)mods[i].mod_start < VIA_UMA_HOLE_END) &&
+                        ((uint64_t)mods[i].mod_end > VIA_UMA_HOLE_START);
+        kprintf("  Module[%u]: start=0x%08x end=0x%08x size=%u bytes cmdline=\"%s\" [E820=%s%s]\n",
+                i, mods[i].mod_start, mods[i].mod_end, size, cmdline,
+                in_avail ? "OK" : "WARN",
+                hits_uma ? ", OVERLAPS UMA HOLE!" : "");
+        if (hits_uma) {
+            kprintf_always("[WARN] Module[%u] overlaps 480-512 MB VIA UMA aperture (0x%08x-0x%08x)!\n",
+                           i, mods[i].mod_start, mods[i].mod_end);
+        }
 
         if (!rom_mod && (strstr(cmdline, "quadra.rom") != NULL || i == 0)) {
             rom_mod = &mods[i];
@@ -89,7 +120,7 @@ static bool inspect_multiboot_modules(const multiboot_info_t *mbi,
     }
 
     if (!rom_mod) {
-        kprintf("  [ERROR] quadra.rom module not found.\n");
+        kprintf_always("  [ERROR] quadra.rom module not found.\n");
         return false;
     }
 
@@ -124,21 +155,22 @@ static void run_68040_runtime(void) {
     /* Enable x86 hardware interrupts (PIT 60.15 Hz VBL + PS/2 IRQ1/IRQ12) */
     x86_sti();
 
+#ifndef RELEASE_BUILD
     uint32_t last_report_vbl    = 0;
-    uint32_t slice_count        = 0;
     uint32_t stall_cycles       = 0;
     uint32_t last_disk_reads    = disk_driver_get_read_count();
     uint32_t last_fb_writes     = mac_memory_get_fb_write_count();
     bool     stall_dumped       = false;
+#endif
 
     for (;;) {
         /* Execute a generous 68040 cycle slice for full-speed Quadra 650 execution */
         int ran = m68k_execute(32768);
-        slice_count++;
         uint32_t ran_u = (uint32_t)(ran > 0 ? ran : 32768);
-        stall_cycles += ran_u;
         via_timer_add_cycles(ran_u);
 
+#ifndef RELEASE_BUILD
+        stall_cycles += ran_u;
         /* Reset stall watchdog whenever disk I/O or framebuffer drawing occurs */
         uint32_t cur_reads = disk_driver_get_read_count();
         uint32_t cur_fb    = mac_memory_get_fb_write_count();
@@ -151,9 +183,11 @@ static void run_68040_runtime(void) {
             stall_dumped = true;
             mac_traps_dump_diagnostics("Watchdog: >500k cycles without disk read or screen draw");
         }
+#endif
 
         /* Deliver pending 60.15 Hz VBL ticks to Mac Ticks (0x016A) & Level-1 IRQ */
         if (via_timer_service_pending_vbl()) {
+#ifndef RELEASE_BUILD
             uint32_t vbl = via_timer_get_vbl_count();
             if (vbl == 61U) {
                 mac_traps_dump_diagnostics("1.0s snapshot after native ROM SlotMgr & .EDisk Open");
@@ -173,6 +207,22 @@ static void run_68040_runtime(void) {
                             pm ? (uint32_t)mac_mem_read16(pm + 4U) : 0U,
                             pm ? (uint32_t)mac_mem_read16(pm + 0x1EU) : 0U,
                             pm ? (uint32_t)mac_mem_read16(pm + 0x20U) : 0U);
+                    uint32_t sysz  = mac_mem_read32(0x02A6U);
+                    uint32_t sbkl  = (sysz > 0U && sysz < MAC_RAM_SIZE) ? mac_mem_read32(sysz) : 0U;
+                    uint32_t appz  = mac_mem_read32(0x02AAU);
+                    uint32_t abkl  = (appz > 0U && appz < MAC_RAM_SIZE) ? mac_mem_read32(appz) : 0U;
+                    uint32_t thez  = mac_mem_read32(0x0118U);
+                    uint32_t bglobs = mac_mem_read32(MAC_LM_BOOT_GLOBS);
+                    kprintf("  [MEM-STATE] VBL=%u MemTop=0x%08X PhysTop=0x%08X BufPtr=0x%08X HeapEnd=0x%08X TheZone=0x%08X ApplLimit=0x%08X\n",
+                            vbl,
+                            mac_mem_read32(MAC_LM_MEM_TOP),
+                            mac_mem_read32(MAC_LM_PHYS_MEM_TOP),
+                            mac_mem_read32(MAC_LM_BUF_PTR),
+                            mac_mem_read32(0x0114U),
+                            thez,
+                            mac_mem_read32(0x0130U));
+                    kprintf("  [MEM-ZONES] VBL=%u SysZone=0x%08X(bkLim=0x%08X) ApplZone=0x%08X(bkLim=0x%08X) BootGlobs=0x%08X\n",
+                            vbl, sysz, sbkl, appz, abkl, bglobs);
                 }
                 kprintf("  [HEARTBEAT] VBL=%u Ticks=0x%08X PC=0x%08X A-Line=%u EmulOp=%u CacheOp=%u TM=%u DiskR=%u FBW=%u\n",
                         vbl,
@@ -185,6 +235,7 @@ static void run_68040_runtime(void) {
                         disk_driver_get_read_count(),
                         mac_memory_get_fb_write_count());
             }
+#endif
         }
 
         /* Drain PS/2 input queues even between VBL ticks */
@@ -196,16 +247,20 @@ void kmain(uint32_t magic, uint32_t mboot_addr) {
     serial_init();
     gdt_idt_init();
 
-    kprintf("=====================================================\n");
-    kprintf("  Project Star Trek Redux - Bare-Metal x86 Runtime\n");
-    kprintf("  Milestone 4: Persistent Storage, Sound, RTC & PCI\n");
-    kprintf("=====================================================\n");
+    kprintf_always("=====================================================\n");
+    kprintf_always("  Project Star Trek Redux - Bare-Metal x86 Runtime\n");
+#ifdef RELEASE_BUILD
+    kprintf_always("  Mode: RELEASE (quiet/fast real-silicon runtime)\n");
+#else
+    kprintf_always("  Mode: DEBUG (verbose COM1 diagnostics)\n");
+#endif
+    kprintf_always("=====================================================\n");
     kprintf("Kernel physical range: %p - %p\n",
             (void *)_kernel_start, (void *)_kernel_end);
 
     if (magic != MULTIBOOT_BOOTLOADER_MAGIC) {
-        kprintf("[ERROR] Invalid Multiboot magic: 0x%08x (expected 0x%08x)\n",
-                magic, MULTIBOOT_BOOTLOADER_MAGIC);
+        kprintf_always("[ERROR] Invalid Multiboot magic: 0x%08x (expected 0x%08x)\n",
+                       magic, MULTIBOOT_BOOTLOADER_MAGIC);
         return;
     }
 
@@ -240,10 +295,10 @@ void kmain(uint32_t magic, uint32_t mboot_addr) {
                       mbi->framebuffer_bpp)) {
             kprintf("  VESA driver initialized successfully.\n");
         } else {
-            kprintf("  [WARN] Unsupported framebuffer type/bpp for VESA driver.\n");
+            kprintf_always("  [WARN] Unsupported framebuffer type/bpp for VESA driver.\n");
         }
     } else {
-        kprintf("  [WARN] Multiboot framebuffer info not provided.\n");
+        kprintf_always("  [WARN] Multiboot framebuffer info not provided.\n");
     }
 
     /* 3. Inspect Multiboot modules (quadra.rom + optional macos81.img) */
@@ -251,15 +306,15 @@ void kmain(uint32_t magic, uint32_t mboot_addr) {
     uint32_t rom_size = 0;
     bool rom_ok = inspect_multiboot_modules(mbi, &rom_phys, &rom_size);
 
-    /* 4. Probe block storage backends (Multiboot RAM disk or ATA/IDE PIO) */
+    /* 4. Probe block storage backends (prefers Multiboot RAM disk over ATA/IDE) */
     disk_driver_init_backends(mbi);
 
-    /* 5. Allocate 32 MB Mac RAM + 1 MB writable Quadra ROM, patch ROM, and boot 68040 */
+    /* 5. Allocate 64 MB Mac RAM + 1 MB writable Quadra ROM, patch ROM, and boot 68040 */
     if (rom_ok && mac_memory_init(mbi, rom_phys, rom_size) && rom_patches_apply()) {
         run_68040_runtime();
     } else {
-        kprintf("[ERROR] Skipping 68040 boot due to ROM/memory/patch failure.\n");
+        kprintf_always("[ERROR] Skipping 68040 boot due to ROM/memory/patch failure.\n");
     }
 
-    kprintf("\n[BOOT COMPLETE] Halting CPU.\n");
+    kprintf_always("\n[BOOT COMPLETE] Halting CPU.\n");
 }

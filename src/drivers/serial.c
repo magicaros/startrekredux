@@ -7,11 +7,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SERIAL_TX_TIMEOUT 100000U
+#ifdef RELEASE_BUILD
+#define SERIAL_TX_TIMEOUT      4096U
+#define SERIAL_MAX_CONSEC_FAIL 4U
+#else
+#define SERIAL_TX_TIMEOUT      100000U
+#define SERIAL_MAX_CONSEC_FAIL 16U
+#endif
 
-static bool g_serial_present = false;
+static bool     g_serial_present      = false;
+static uint32_t g_serial_consec_fails = 0;
 
 void serial_init(void) {
+    g_serial_consec_fails = 0;
+
     /* Probe 16550A/8250 presence via Scratch Register (+7) & LSR (+5) */
     uint8_t lsr = inb(COM1_PORT + 5);
     if (lsr == 0xFFU) {
@@ -48,8 +57,14 @@ static bool serial_wait_tx_ready(void) {
             return false;
         }
         if ((lsr & 0x20U) != 0U) {
+            g_serial_consec_fails = 0;
             return true;
         }
+    }
+    g_serial_consec_fails++;
+    if (g_serial_consec_fails >= SERIAL_MAX_CONSEC_FAIL) {
+        /* Avoid stalling if a POS serial peripheral or dead UART blocks TX */
+        g_serial_present = false;
     }
     return false;
 }
@@ -145,9 +160,10 @@ static void print_u64_hex(uint64_t val, int width, char pad, bool upper, bool le
     print_padded(buf, pos, width, pad, left_align);
 }
 
-void kprintf(const char *fmt, ...) {
-    va_list args;
-    va_start(args, fmt);
+static void kvprintf(const char *fmt, va_list args) {
+    if (!g_serial_present) {
+        return;
+    }
 
     while (*fmt) {
         if (*fmt != '%') {
@@ -226,7 +242,7 @@ void kprintf(const char *fmt, ...) {
                 break;
             }
             case '\0':
-                goto done;
+                return;
             default:
                 serial_putc('%');
                 serial_putc(*fmt);
@@ -234,7 +250,20 @@ void kprintf(const char *fmt, ...) {
         }
         fmt++;
     }
+}
 
-done:
+void kprintf_always(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    kvprintf(fmt, args);
     va_end(args);
 }
+
+#ifndef RELEASE_BUILD
+void kprintf(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    kvprintf(fmt, args);
+    va_end(args);
+}
+#endif

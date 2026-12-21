@@ -418,7 +418,7 @@ static uint8 READ_EA_8(int ea)
 			{
 				case 0:		// (xxx).W
 				{
-					uint32 ea = (uint32)OPER_I_16();
+					uint32 ea = MAKE_INT_16(OPER_I_16());
 					return m68ki_read_8(ea);
 				}
 				case 1:		// (xxx).L
@@ -426,6 +426,16 @@ static uint8 READ_EA_8(int ea)
 					uint32 d1 = OPER_I_16();
 					uint32 d2 = OPER_I_16();
 					uint32 ea = (d1 << 16) | d2;
+					return m68ki_read_8(ea);
+				}
+				case 2:		// (d16, PC)
+				{
+					uint32 ea = EA_PCDI_8();
+					return m68ki_read_8(ea);
+				}
+				case 3:		// (d8, PC, Xn)
+				{
+					uint32 ea = EA_PCIX_8();
 					return m68ki_read_8(ea);
 				}
 				case 4:		// #<data>
@@ -484,7 +494,7 @@ static uint16 READ_EA_16(int ea)
 			{
 				case 0:		// (xxx).W
 				{
-					uint32 ea = (uint32)OPER_I_16();
+					uint32 ea = MAKE_INT_16(OPER_I_16());
 					return m68ki_read_16(ea);
 				}
 				case 1:		// (xxx).L
@@ -492,6 +502,16 @@ static uint16 READ_EA_16(int ea)
 					uint32 d1 = OPER_I_16();
 					uint32 d2 = OPER_I_16();
 					uint32 ea = (d1 << 16) | d2;
+					return m68ki_read_16(ea);
+				}
+				case 2:		// (d16, PC)
+				{
+					uint32 ea = EA_PCDI_16();
+					return m68ki_read_16(ea);
+				}
+				case 3:		// (d8, PC, Xn)
+				{
+					uint32 ea = EA_PCIX_16();
 					return m68ki_read_16(ea);
 				}
 				case 4:		// #<data>
@@ -551,7 +571,7 @@ static uint32 READ_EA_32(int ea)
 			{
 				case 0:		// (xxx).W
 				{
-					uint32 ea = (uint32)OPER_I_16();
+					uint32 ea = MAKE_INT_16(OPER_I_16());
 					return m68ki_read_32(ea);
 				}
 				case 1:		// (xxx).L
@@ -564,6 +584,11 @@ static uint32 READ_EA_32(int ea)
 				case 2:		// (d16, PC)
 				{
 					uint32 ea = EA_PCDI_32();
+					return m68ki_read_32(ea);
+				}
+				case 3:		// (d8, PC, Xn)
+				{
+					uint32 ea = EA_PCIX_32();
 					return m68ki_read_32(ea);
 				}
 				case 4:		// #<data>
@@ -628,6 +653,13 @@ static uint64 READ_EA_64(int ea)
 		{
 			switch (reg)
 			{
+				case 0:		// (xxx).W
+				{
+					uint32 ea = MAKE_INT_16(OPER_I_16());
+					h1 = m68ki_read_32(ea+0);
+					h2 = m68ki_read_32(ea+4);
+					return  (uint64)(h1) << 32 | (uint64)(h2);
+				}
 				case 1:		// (xxx).L
 				{
 					uint32 d1 = OPER_I_16();
@@ -637,17 +669,24 @@ static uint64 READ_EA_64(int ea)
 					h2 = m68ki_read_32(ea+4);
 					return  (uint64)(h1) << 32 | (uint64)(h2);
 				}
-				case 4:		// #<data>
-				{
-					h1 = OPER_I_32();
-					h2 = OPER_I_32();
-					return  (uint64)(h1) << 32 | (uint64)(h2);
-				}
 				case 2:		// (d16, PC)
 				{
 					uint32 ea = EA_PCDI_32();
 					h1 = m68ki_read_32(ea+0);
 					h2 = m68ki_read_32(ea+4);
+					return  (uint64)(h1) << 32 | (uint64)(h2);
+				}
+				case 3:		// (d8, PC, Xn)
+				{
+					uint32 ea = EA_PCIX_32();
+					h1 = m68ki_read_32(ea+0);
+					h2 = m68ki_read_32(ea+4);
+					return  (uint64)(h1) << 32 | (uint64)(h2);
+				}
+				case 4:		// #<data>
+				{
+					h1 = OPER_I_32();
+					h2 = OPER_I_32();
 					return  (uint64)(h1) << 32 | (uint64)(h2);
 				}
 				default:	fatalerror("M68kFPU: READ_EA_64: unhandled mode %d, reg %d at %08X\n", mode, reg, REG_PC);
@@ -702,6 +741,12 @@ static floatx80 READ_EA_FPE(int mode, int reg, uint32 di_mode_ea)
 		{
 			switch (reg)
 			{
+				case 0:		// (xxx).W
+					{
+						uint32 ea = MAKE_INT_16(OPER_I_16());
+						fpr = load_extended_float80(ea);
+					}
+					break;
 				case 1:		// (xxx).L
 					{
 						uint32 d1 = OPER_I_16();
@@ -805,7 +850,7 @@ static void WRITE_EA_8(int ea, uint8 data)
 	{
 		case 0:		// Dn
 		{
-			REG_D[reg] = data;
+			REG_D[reg] = (REG_D[reg] & 0xFFFFFF00U) | (data & 0xFFU);
 			break;
 		}
 		case 2:		// (An)
@@ -873,7 +918,7 @@ static void WRITE_EA_16(int ea, uint16 data)
 	{
 		case 0:		// Dn
 		{
-			REG_D[reg] = data;
+			REG_D[reg] = (REG_D[reg] & 0xFFFF0000U) | (data & 0xFFFFU);
 			break;
 		}
 		case 2:		// (An)
@@ -1400,20 +1445,21 @@ static void fpgen_rm_reg(uint16 w2)
 			USE_CYCLES(4);
 			break;
 		}
-		case 0x01:		// Fsint
+		case 0x01:		// FINT
 		{
-			sint32 temp;
-			temp = floatx80_to_int32(source);
-			REG_FP[dst] = int32_to_floatx80(temp);
-	  		SET_CONDITION_CODES(REG_FP[dst]);  // JFF needs update condition codes
+			REG_FP[dst] = floatx80_round_to_int(source);
+	  		SET_CONDITION_CODES(REG_FP[dst]);
+			USE_CYCLES(6);
 			break;
 		}
-		case 0x03:		// FsintRZ
+		case 0x03:		// FINTRZ
 		{
-			sint32 temp;
-			temp = floatx80_to_int32_round_to_zero(source);
-			REG_FP[dst] = int32_to_floatx80(temp);
-			SET_CONDITION_CODES(REG_FP[dst]);  // JFF needs update condition codes
+			int8 saved_rm = float_rounding_mode;
+			float_rounding_mode = float_round_to_zero;
+			REG_FP[dst] = floatx80_round_to_int(source);
+			float_rounding_mode = saved_rm;
+			SET_CONDITION_CODES(REG_FP[dst]);
+			USE_CYCLES(6);
 			break;
 		}
 		case 0x04:		// FSQRT
@@ -1467,10 +1513,31 @@ static void fpgen_rm_reg(uint16 w2)
 		}
 		case 0x1e:		// FGETEXP
 		{
-			sint16 temp;
-			temp = source.high;	// get the exponent
-			temp -= 0x3fff;	// take off the bias
-			REG_FP[dst] = double_to_fx80((double)temp);
+			uint16_t exp = source.high & 0x7FFFU;
+			if (exp == 0x7FFFU) {
+				if (floatx80_is_nan(source)) {
+					REG_FP[dst] = source;
+				} else {
+					/* FGETEXP(+-Inf) = QNaN */
+					REG_FP[dst].high = 0x7FFFU;
+					REG_FP[dst].low  = U64(0xFFFFFFFFFFFFFFFF);
+				}
+			} else if (exp == 0U && (source.low << 1) == 0ULL) {
+				/* FGETEXP(+-0.0) = +-0.0 */
+				REG_FP[dst].high = source.high & 0x8000U;
+				REG_FP[dst].low  = 0ULL;
+			} else {
+				int32_t unbiased = (int32_t)exp - 0x3FFF;
+				if (exp == 0U) {
+					uint64_t sig = source.low;
+					unbiased = 1 - 0x3FFF;
+					while (sig != 0ULL && (sig & U64(0x8000000000000000)) == 0ULL) {
+						sig <<= 1;
+						unbiased--;
+					}
+				}
+				REG_FP[dst] = int32_to_floatx80(unbiased);
+			}
 			SET_CONDITION_CODES(REG_FP[dst]);
 			USE_CYCLES(6);
 			break;
@@ -1684,28 +1751,97 @@ static void fmove_reg_mem(uint16 w2)
 	USE_CYCLES(12);
 }
 
+static uint32 fpu_compute_mem_ea(int ea)
+{
+	int mode = (ea >> 3) & 0x7;
+	int reg  = ea & 0x7;
+	switch (mode)
+	{
+		case 2: return REG_A[reg];
+		case 5: return REG_A[reg] + MAKE_INT_16(m68ki_read_imm_16());
+		case 6: return EA_AY_IX_32();
+		case 7:
+			switch (reg)
+			{
+				case 0: return MAKE_INT_16(OPER_I_16());
+				case 1: return OPER_I_32();
+				case 2: return EA_PCDI_32();
+				case 3: return EA_PCIX_32();
+				default: break;
+			}
+			break;
+		default: break;
+	}
+	fatalerror("M68kFPU: fpu_compute_mem_ea: unhandled mode %d, reg %d at %08X\n", mode, reg, REG_PC);
+	return 0;
+}
+
 static void fmove_fpcr(uint16 w2)
 {
 	int ea = REG_IR & 0x3f;
+	int mode = (ea >> 3) & 0x7;
+	int areg = ea & 0x7;
 	int dir = (w2 >> 13) & 0x1;
 	int reg = (w2 >> 10) & 0x7;
 
+	/* Register-direct (Dn / An) or immediate (#<imm>) */
+	if (mode == 0 || mode == 1 || (mode == 7 && areg == 4))
+	{
+		if (dir)
+		{
+			if (reg & 4) WRITE_EA_32(ea, REG_FPCR);
+			if (reg & 2) WRITE_EA_32(ea, REG_FPSR);
+			if (reg & 1) WRITE_EA_32(ea, REG_FPIAR);
+		}
+		else
+		{
+			if (reg & 4)
+			{
+				REG_FPCR = READ_EA_32(ea);
+				float_rounding_mode = (REG_FPCR >> 4) & 0x3;
+			}
+			if (reg & 2) REG_FPSR = READ_EA_32(ea);
+			if (reg & 1) REG_FPIAR = READ_EA_32(ea);
+		}
+		USE_CYCLES(10);
+		return;
+	}
+
+	uint32 cnt = ((reg & 4) ? 1U : 0U) + ((reg & 2) ? 1U : 0U) + ((reg & 1) ? 1U : 0U);
+	uint32 addr = 0;
+
+	/* MC68040 PRM: FPCR is always at lowest address, then FPSR, then FPIAR */
+	if (mode == 4) /* -(An) */
+	{
+		REG_A[areg] -= cnt * 4U;
+		addr = REG_A[areg];
+	}
+	else if (mode == 3) /* (An)+ */
+	{
+		addr = REG_A[areg];
+		REG_A[areg] += cnt * 4U;
+	}
+	else
+	{
+		addr = fpu_compute_mem_ea(ea);
+	}
+
 	if (dir)	// From system control reg to <ea>
 	{
-		if (reg & 4) WRITE_EA_32(ea, REG_FPCR);
-		if (reg & 2) WRITE_EA_32(ea, REG_FPSR);
-		if (reg & 1) WRITE_EA_32(ea, REG_FPIAR);
+		if (reg & 4) { m68ki_write_32(addr, REG_FPCR);  addr += 4U; }
+		if (reg & 2) { m68ki_write_32(addr, REG_FPSR);  addr += 4U; }
+		if (reg & 1) { m68ki_write_32(addr, REG_FPIAR); addr += 4U; }
 	}
 	else		// From <ea> to system control reg
 	{
-      if (reg & 4) 
+		if (reg & 4)
 		{
-		  REG_FPCR = READ_EA_32(ea);
-		  // JFF: need to update rounding mode from softfloat module
-		  float_rounding_mode = (REG_FPCR >> 4) & 0x3;
+			REG_FPCR = m68ki_read_32(addr);
+			addr += 4U;
+			float_rounding_mode = (REG_FPCR >> 4) & 0x3;
 		}
-		if (reg & 2) REG_FPSR = READ_EA_32(ea);
-		if (reg & 1) REG_FPIAR = READ_EA_32(ea);
+		if (reg & 2) { REG_FPSR  = m68ki_read_32(addr); addr += 4U; }
+		if (reg & 1) { REG_FPIAR = m68ki_read_32(addr); addr += 4U; }
 	}
 
 	USE_CYCLES(10);
@@ -1715,88 +1851,81 @@ static void fmovem(uint16 w2)
 {
 	int i;
 	int ea = REG_IR & 0x3f;
+	int imode = (ea >> 3) & 0x7;
+	int areg = ea & 0x7;
 	int dir = (w2 >> 13) & 0x1;
 	int mode = (w2 >> 11) & 0x3;
-	int reglist = w2 & 0xff;
+	int reglist = (mode & 1) ? (REG_D[(w2 >> 4) & 0x7] & 0xff) : (w2 & 0xff);
 
 	if (dir)	// From FP regs to mem
 	{
-		switch (mode)
-	{
-	  	case 2:		// (JFF): Static register list, postincrement or control addressing mode.     
-	    {
-	      int imode = (ea >> 3) & 0x7;
-	      int reg = (ea & 0x7);
-	      int di_mode = imode == 5;	      
-	      uint32 di_mode_ea = di_mode ? (REG_A[reg]+MAKE_INT_16(m68ki_read_imm_16())) : 0;
-	      for (i=0; i < 8; i++)
+		if ((mode & 2) == 0)		// Predecrement addressing mode (bit 0=FP0 .. bit 7=FP7)
+		{
+			if (imode != 4)
 			{
-			  if (reglist & (1 << i))
-			    {
-			      WRITE_EA_FPE(imode,reg, REG_FP[7-i],di_mode_ea);
-			      USE_CYCLES(2);
-			      if (di_mode)
-				{
-				  di_mode_ea += 12;
-				}
-		    	}
+				kprintf("  [FPU-WARN] fmovem dir=1 mode=%d imode=%d areg=%d w2=0x%04X PC=0x%08X\n",
+						mode, imode, areg, (unsigned int)w2, REG_PC - 4);
 			}
-	      break;
-	   	 }
-			case 0:		// Static register list, predecrement addressing mode
+			/* Push FP7 first (highest addr) down to FP0 last (lowest addr) */
+			for (i = 7; i >= 0; i--)
 			{
-	      int imode = (ea >> 3) & 0x7;
-	      int reg = (ea & 0x7);
-	      // the "di_mode_ea" parameter kludge is required here else WRITE_EA_FPE would have
-	      // to call EA_AY_DI_32() (that advances PC & reads displacement) each time
-	      // when the proper behaviour is 1) read once, 2) increment ea for each matching register
-	      // this forces to pre-read the mode (named "imode") so we can decide to read displacement, only once
-	      int di_mode = imode == 5;	      
-	      uint32 di_mode_ea =  di_mode ? (REG_A[reg]+MAKE_INT_16(m68ki_read_imm_16())) : 0;
-				for (i=0; i < 8; i++)
+				if (reglist & (1 << i))
 				{
-					if (reglist & (1 << i))
-					{
-		 			    WRITE_EA_FPE(imode,reg, REG_FP[i],di_mode_ea);
-						USE_CYCLES(2);
-					    if (di_mode)
-						{
-						  di_mode_ea += 12;
-						}
-					}
+					REG_A[areg] -= 12U;
+					store_extended_float80(REG_A[areg], REG_FP[i]);
+					USE_CYCLES(2);
 				}
-				break;
 			}
-
-			default:	fatalerror("040fpu0: FMOVEM: mode %d unimplemented at %08X\n", mode, REG_PC-4);
+		}
+		else						// Control or postincrement mode (bit 7=FP0 .. bit 0=FP7)
+		{
+			uint32 addr = (imode == 3) ? REG_A[areg] : fpu_compute_mem_ea(ea);
+			for (i = 7; i >= 0; i--)
+			{
+				if (reglist & (1 << i))
+				{
+					store_extended_float80(addr, REG_FP[7 - i]);
+					addr += 12U;
+					USE_CYCLES(2);
+				}
+			}
+			if (imode == 3)
+			{
+				REG_A[areg] = addr;
+			}
 		}
 	}
 	else		// From mem to FP regs
 	{
-		switch (mode)
+		if ((mode & 2) == 0)		// Predecrement list order (rare for mem->reg)
 		{
-			case 2:		// Static register list, postincrement addressing mode
+			uint32 addr = fpu_compute_mem_ea(ea);
+			for (i = 0; i < 8; i++)
 			{
-		      int imode = (ea >> 3) & 0x7;
-		      int reg = (ea & 0x7);
-		      int di_mode = imode == 5;	    
-		      uint32 di_mode_ea = di_mode ? (REG_A[reg]+MAKE_INT_16(m68ki_read_imm_16())) : 0;
-				for (i=0; i < 8; i++)
+				if (reglist & (1 << i))
 				{
-					if (reglist & (1 << i))
-					{
-		   			   	REG_FP[7-i] = READ_EA_FPE(imode,reg,di_mode_ea);
-						USE_CYCLES(2);
-					    if (di_mode)
-						{
-						  di_mode_ea += 12;
-						}
-					}
+					REG_FP[i] = load_extended_float80(addr);
+					addr += 12U;
+					USE_CYCLES(2);
 				}
-				break;
 			}
-
-			default:	fatalerror("040fpu0: FMOVEM: mode %d unimplemented at %08X\n", mode, REG_PC-4);
+		}
+		else						// Control or postincrement mode (bit 7=FP0 .. bit 0=FP7)
+		{
+			uint32 addr = (imode == 3) ? REG_A[areg] : fpu_compute_mem_ea(ea);
+			for (i = 7; i >= 0; i--)
+			{
+				if (reglist & (1 << i))
+				{
+					REG_FP[7 - i] = load_extended_float80(addr);
+					addr += 12U;
+					USE_CYCLES(2);
+				}
+			}
+			if (imode == 3)
+			{
+				REG_A[areg] = addr;
+			}
 		}
 	}
 }

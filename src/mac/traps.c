@@ -35,6 +35,12 @@ static uint32_t g_illg_count     = 0;
 static uint32_t g_cacheop_count  = 0;
 static uint32_t g_last_blink_vbl = 0;
 static bool     g_blink_phase    = true;
+static bool     g_memdisp_active = false;
+static uint32_t g_memdisp_logs   = 0;
+
+bool mac_traps_is_post_launch(void) {
+    return g_memdisp_active;
+}
 
 /* 256-byte Macintosh Extended PRAM (XPRAM) backing store */
 static uint8_t  g_xpram[256];
@@ -389,10 +395,64 @@ static int handle_aline_trap(uint16_t op) {
                 const uint32_t stub = MAC_ROM_BASE + 0x0E76A0U;
                 if (unimp >= 0x400U && memd == unimp) {
                     mac_mem_write32(0x0570U, stub);
+                    g_memdisp_active = true;
                     kprintf("  [PATCH-LM] Installed post-System _MemoryDispatch (0xA05C) stub @ 0x%08X\n",
                             stub);
                 }
+                /* Clear bogus .EDisk RAM-disk size (+0x22) and restore 64 MB ram/lram (+0x08/+0x0C)
+                 * in *(ExpandMem+0x5C) plus any cached copies in SysZone so About This Computer
+                 * displays the real Mac OS memory footprint (~7-9 MB) instead of 3.3 GB. */
+                uint32_t em = mac_mem_read32(0x02B6U);
+                if (em >= 0x400U && em + 0x60U < MAC_RAM_SIZE) {
+                    uint32_t gtab = mac_mem_read32(em + 0x5CU);
+                    if (gtab >= 0x400U && gtab + 0x28U < MAC_RAM_SIZE) {
+                        uint32_t old_ram   = mac_mem_read32(gtab + 0x08U);
+                        uint32_t old_lram  = mac_mem_read32(gtab + 0x0CU);
+                        uint32_t old_edisk = mac_mem_read32(gtab + 0x22U);
+                        uint32_t fixed_cnt = 0;
+                        if (old_lram != MAC_RAM_SIZE && old_edisk != 0U) {
+                            uint32_t sysz = mac_mem_read32(0x02A6U);
+                            uint32_t end  = (sysz >= 0x400U && sysz < MAC_RAM_SIZE)
+                                                ? mac_mem_read32(sysz)
+                                                : 0x00400000U;
+                            if (end < 0x00400000U) {
+                                end = 0x00400000U;
+                            }
+                            if (end > MAC_RAM_SIZE - 4U) {
+                                end = MAC_RAM_SIZE - 4U;
+                            }
+                            for (uint32_t a = 0x00002000U; a < end; a += 2U) {
+                                uint32_t v = mac_mem_read32(a);
+                                if (v == old_lram) {
+                                    mac_mem_write32(a, MAC_RAM_SIZE);
+                                    fixed_cnt++;
+                                } else if (v == old_edisk) {
+                                    mac_mem_write32(a, 0U);
+                                    fixed_cnt++;
+                                }
+                            }
+                        }
+                        mac_mem_write32(gtab + 0x08U, MAC_RAM_SIZE);
+                        mac_mem_write32(gtab + 0x0CU, MAC_RAM_SIZE);
+                        mac_mem_write32(gtab + 0x22U, 0U);
+                        kprintf("  [PATCH-LM] Fixed .EDisk/lram @ 0x%08X (ram=0x%08X lram=0x%08X->0x%08X edisk=0x%08X->0, %u cached copies patched)\n",
+                                gtab, old_ram, old_lram, MAC_RAM_SIZE, old_edisk, fixed_cnt);
+                    }
+                }
             }
+        }
+    } else if (op == 0xA8A1U) {
+        /* Diagnostic: catch _FrameRect when qd.thePort is NULL or grafProcs looks corrupt */
+        static uint32_t s_framerect_bad = 0;
+        uint32_t a5 = m68k_get_reg(NULL, M68K_REG_A5);
+        uint32_t qd_ptr = (a5 < MAC_RAM_SIZE) ? mac_mem_read32(a5) : 0U;
+        uint32_t the_port = (qd_ptr < MAC_RAM_SIZE) ? mac_mem_read32(qd_ptr) : 0U;
+        uint32_t gprocs = (the_port < MAC_RAM_SIZE) ? mac_mem_read32(the_port + 0x68U) : 0U;
+        if ((the_port == 0U || gprocs == 0x40809B40U) && s_framerect_bad < 4U) {
+            s_framerect_bad++;
+            kprintf("  [FRAMERECT-BUG] PC=0x%08X A5=0x%08X *(A5)=0x%08X thePort=0x%08X grafProcs=0x%08X\n",
+                    pc, a5, qd_ptr, the_port, gprocs);
+            mac_traps_dump_diagnostics("_FrameRect with NULL/corrupt thePort");
         }
     } else if (op == 0xA9FF) {
         mac_traps_dump_diagnostics("_SysError (0xA9FF) invoked");
@@ -580,7 +640,25 @@ static int handle_aline_trap(uint16_t op) {
             return 1;
         }
 
-        case 0xA1AD: { /* _Gestalt: override VM/PMgr selectors, delegate others if ROM Vec10 active */
+        case 0xA05C: { /* _MemoryDispatch: return noErr for Hold/Lock, unimpErr (-4) for VM queries */
+            if (!g_memdisp_active) {
+                return 0;
+            }
+            uint16_t sel = (uint16_t)(d0 & 0xFFFFU);
+            if (g_memdisp_logs < 16U) {
+                g_memdisp_logs++;
+                kprintf("  [MEMDISP] sel=0x%04X A0=0x%08X A1=0x%08X PC=0x%08X\n",
+                        (uint32_t)sel, a0, m68k_get_reg(NULL, M68K_REG_A1), pc);
+            }
+            if (sel <= 4U || sel == 10U) {
+                m68k_set_reg(M68K_REG_D0, 0U); /* HoldMemory/UnholdMemory/LockMemory/UnlockMemory -> noErr */
+            } else {
+                m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)(-4)); /* unimpErr */
+            }
+            return 1;
+        }
+
+        case 0xA1AD: { /* _Gestalt: override VM/PMgr selectors, delegate others to ROM */
             uint32_t resp = 0;
             if (d0 == 0x766D2020U || d0 == 0x706D6772U) { /* 'vm  ' or 'pmgr' */
                 int16_t err = gestalt_dispatch(d0, &resp);

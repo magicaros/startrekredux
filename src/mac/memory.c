@@ -12,7 +12,12 @@
 #include "mac/nubus_video.h"
 #include "mac/via_timer.h"
 
+extern uint8_t _kernel_start[];
 extern uint8_t _kernel_end[];
+
+/* Top of usable RAM on 512 MB VIA C3 systems with 32 MB UMA shared video */
+#define VIA_UMA_HOLE_START 0x1E000000ULL /* 480 MB */
+#define VIA_UMA_HOLE_END   0x20000000ULL /* 512 MB */
 
 static uint8_t *g_mac_ram      = NULL;
 static uint32_t g_mac_ram_phys = 0;
@@ -27,8 +32,8 @@ static uint32_t g_io_log_limit    = 48;
 static uint32_t g_unmapped_logs   = 0;
 static uint8_t  g_scc_reg_ptr     = 0;
 
-static inline uint32_t align_up(uint32_t val, uint32_t align) {
-    return (val + align - 1U) & ~(align - 1U);
+static inline uint64_t align_up_u64(uint64_t val, uint64_t align) {
+    return (val + align - 1ULL) & ~(align - 1ULL);
 }
 
 static inline uint16_t read_be16(const uint8_t *ptr) {
@@ -87,68 +92,164 @@ static void log_io_access(bool is_write, uint32_t size, uint32_t addr, uint32_t 
     }
 }
 
-bool mac_memory_init(const multiboot_info_t *mbi,
-                     uint32_t rom_phys_addr,
-                     uint32_t rom_size) {
-    if (!mbi || !(mbi->flags & MULTIBOOT_INFO_MEM_MAP)) {
-        kprintf("[MEM ERROR] Multiboot memory map unavailable.\n");
-        return false;
-    }
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+} phys_range_t;
 
-    if (rom_phys_addr == 0 || rom_size == 0 || rom_size > MAC_ROM_SIZE) {
-        kprintf("[MEM ERROR] Invalid Quadra ROM address/size (0x%08X, %u bytes).\n",
-                rom_phys_addr, rom_size);
-        return false;
-    }
+#define MAX_EXCLUDED_RANGES 64U
 
-    /* Compute lowest safe physical address above kernel and all Multiboot modules */
-    uint32_t min_addr = (uint32_t)(uintptr_t)_kernel_end;
-    if ((mbi->flags & MULTIBOOT_INFO_MODS) && mbi->mods_count > 0) {
-        const multiboot_module_t *mods =
-            (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
-        for (uint32_t i = 0; i < mbi->mods_count; i++) {
-            if (mods[i].mod_end > min_addr) {
-                min_addr = mods[i].mod_end;
-            }
-        }
+static void add_excluded_range(phys_range_t *ranges, uint32_t *count,
+                               uint64_t start, uint64_t end) {
+    if (end <= start || *count >= MAX_EXCLUDED_RANGES) {
+        return;
     }
-    if (rom_phys_addr + rom_size > min_addr) {
-        min_addr = rom_phys_addr + rom_size;
-    }
-    min_addr = align_up(min_addr, 0x10000U); /* 64 KB alignment */
+    ranges[*count].start = start;
+    ranges[*count].end   = end;
+    (*count)++;
+}
 
-    /* Need 32 MB Mac RAM + 1 MB writable Quadra ROM copy = 33 MB */
-    const uint32_t total_needed = MAC_RAM_SIZE + MAC_ROM_SIZE;
-
-    uint32_t base_phys = 0;
+static uint32_t find_safe_e820_block(const multiboot_info_t *mbi,
+                                     const phys_range_t *excluded,
+                                     uint32_t excluded_count,
+                                     uint64_t total_needed,
+                                     uint64_t upper_limit) {
     uint32_t offset = 0;
     while (offset < mbi->mmap_length) {
         const multiboot_mmap_entry_t *entry =
             (const multiboot_mmap_entry_t *)(uintptr_t)(mbi->mmap_addr + offset);
 
-        if (entry->type == MULTIBOOT_MEMORY_AVAILABLE && entry->addr < 0x100000000ULL) {
+        if (entry->type == MULTIBOOT_MEMORY_AVAILABLE &&
+            entry->len >= total_needed &&
+            entry->addr < upper_limit) {
             uint64_t reg_start = entry->addr;
             uint64_t reg_end   = entry->addr + entry->len;
-            if (reg_end > 0x100000000ULL) {
-                reg_end = 0x100000000ULL;
+            if (reg_end < reg_start || reg_end > upper_limit) {
+                reg_end = upper_limit;
             }
-            if (reg_start < (uint64_t)min_addr) {
-                reg_start = (uint64_t)min_addr;
+            if (reg_start < 0x00100000ULL) {
+                reg_start = 0x00100000ULL;
             }
-            reg_start = (reg_start + 0xFFFFULL) & ~0xFFFFULL;
 
-            if (reg_end > reg_start && (reg_end - reg_start) >= (uint64_t)total_needed) {
-                base_phys = (uint32_t)reg_start;
-                break;
+            uint64_t cand = align_up_u64(reg_start, 0x10000ULL);
+            while (cand < reg_end && (reg_end - cand) >= total_needed) {
+                uint64_t cand_end = cand + total_needed;
+                bool bumped = false;
+
+                for (uint32_t i = 0; i < excluded_count; i++) {
+                    if (cand < excluded[i].end && cand_end > excluded[i].start) {
+                        uint64_t next = align_up_u64(excluded[i].end, 0x10000ULL);
+                        if (next <= cand) {
+                            /* Overflow guard */
+                            cand = reg_end;
+                        } else {
+                            cand = next;
+                        }
+                        bumped = true;
+                        break;
+                    }
+                }
+
+                if (!bumped) {
+                    return (uint32_t)cand;
+                }
             }
         }
 
         offset += entry->size + sizeof(entry->size);
     }
 
-    if (base_phys == 0) {
-        kprintf("[MEM ERROR] Could not allocate %u MB contiguous RAM above 0x%08X.\n",
-                (total_needed / (1024U * 1024U)), min_addr);
+    return 0U;
+}
+
+bool mac_memory_init(const multiboot_info_t *mbi,
+                     uint32_t rom_phys_addr,
+                     uint32_t rom_size) {
+    if (!mbi || !(mbi->flags & MULTIBOOT_INFO_MEM_MAP)) {
+        kprintf_always("[MEM ERROR] Multiboot memory map unavailable.\n");
+        return false;
+    }
+
+    if (rom_phys_addr == 0 || rom_size == 0 || rom_size > MAC_ROM_SIZE) {
+        kprintf_always("[MEM ERROR] Invalid Quadra ROM address/size (0x%08X, %u bytes).\n",
+                       rom_phys_addr, rom_size);
+        return false;
+    }
+
+    /* Build exclusion list: low memory, kernel, MBI/tables, modules, VESA LFB,
+     * all non-type-1 E820 entries, and the VIA 32 MB UMA hole (0x1E000000-0x20000000). */
+    phys_range_t excluded[MAX_EXCLUDED_RANGES];
+    uint32_t excluded_count = 0;
+
+    add_excluded_range(excluded, &excluded_count, 0x00000000ULL, 0x00100000ULL);
+    add_excluded_range(excluded, &excluded_count,
+                       (uint64_t)(uintptr_t)_kernel_start,
+                       (uint64_t)(uintptr_t)_kernel_end);
+    add_excluded_range(excluded, &excluded_count,
+                       (uint64_t)(uintptr_t)mbi,
+                       (uint64_t)(uintptr_t)mbi + sizeof(*mbi));
+    add_excluded_range(excluded, &excluded_count,
+                       (uint64_t)mbi->mmap_addr,
+                       (uint64_t)mbi->mmap_addr + (uint64_t)mbi->mmap_length);
+    add_excluded_range(excluded, &excluded_count,
+                       (uint64_t)rom_phys_addr,
+                       (uint64_t)rom_phys_addr + (uint64_t)rom_size);
+
+    if ((mbi->flags & MULTIBOOT_INFO_MODS) && mbi->mods_count > 0U) {
+        add_excluded_range(excluded, &excluded_count,
+                           (uint64_t)mbi->mods_addr,
+                           (uint64_t)mbi->mods_addr +
+                               (uint64_t)mbi->mods_count * sizeof(multiboot_module_t));
+        const multiboot_module_t *mods =
+            (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
+        for (uint32_t i = 0; i < mbi->mods_count; i++) {
+            add_excluded_range(excluded, &excluded_count,
+                               (uint64_t)mods[i].mod_start,
+                               (uint64_t)mods[i].mod_end);
+        }
+    }
+
+    const vesa_fb_t *fb = vesa_get_fb();
+    if (fb->initialized) {
+        uint64_t fb_base = (uint64_t)(uintptr_t)fb->addr;
+        uint64_t fb_size = (uint64_t)fb->pitch * (uint64_t)fb->height;
+        add_excluded_range(excluded, &excluded_count, fb_base, fb_base + fb_size);
+    }
+
+    /* Exclude all non-available (type != 1) E820 entries to defend against overlapping maps */
+    uint32_t offset = 0;
+    while (offset < mbi->mmap_length) {
+        const multiboot_mmap_entry_t *entry =
+            (const multiboot_mmap_entry_t *)(uintptr_t)(mbi->mmap_addr + offset);
+        if (entry->type != MULTIBOOT_MEMORY_AVAILABLE && entry->len > 0ULL &&
+            entry->addr < 0x100000000ULL) {
+            uint64_t end = entry->addr + entry->len;
+            if (end < entry->addr || end > 0x100000000ULL) {
+                end = 0x100000000ULL;
+            }
+            add_excluded_range(excluded, &excluded_count, entry->addr, end);
+        }
+        offset += entry->size + sizeof(entry->size);
+    }
+
+    /* Always guard the 480-512 MB VIA UMA stolen video aperture (0x1E000000-0x1FFFFFFF) */
+    add_excluded_range(excluded, &excluded_count, VIA_UMA_HOLE_START, VIA_UMA_HOLE_END);
+
+    /* Need 64 MB Mac RAM + 1 MB writable Quadra ROM copy = 65 MB */
+    const uint32_t total_needed = MAC_RAM_SIZE + MAC_ROM_SIZE;
+
+    /* Pass 1: Strictly below 480 MB (0x1E000000) for 512 MB / 32 MB UMA VIA C3 safety */
+    uint32_t base_phys = find_safe_e820_block(mbi, excluded, excluded_count,
+                                              (uint64_t)total_needed, VIA_UMA_HOLE_START);
+    /* Pass 2: Fallback above 512 MB only on >512 MB systems if <480 MB is full */
+    if (base_phys == 0U) {
+        base_phys = find_safe_e820_block(mbi, excluded, excluded_count,
+                                         (uint64_t)total_needed, 0x100000000ULL);
+    }
+
+    if (base_phys == 0U) {
+        kprintf_always("[MEM ERROR] Could not allocate %u MB contiguous type-1 RAM (UMA-safe).\n",
+                       (total_needed / (1024U * 1024U)));
         return false;
     }
 
@@ -162,10 +263,12 @@ bool mac_memory_init(const multiboot_info_t *mbi,
     g_unmapped_logs   = 0;
 
     kprintf("\n--- 68040 Physical Memory Map ---\n");
-    kprintf("  Mac RAM (%u MB):  68k 0x%08X-0x%08X -> Host 0x%08X-0x%08X\n",
+    kprintf("  Mac RAM (%u MB):  68k 0x%08X-0x%08X -> Host 0x%08X-0x%08X%s\n",
             MAC_RAM_SIZE / (1024U * 1024U),
             MAC_RAM_BASE, MAC_RAM_BASE + MAC_RAM_SIZE - 1U,
-            g_mac_ram_phys, g_mac_ram_phys + MAC_RAM_SIZE - 1U);
+            g_mac_ram_phys, g_mac_ram_phys + MAC_RAM_SIZE - 1U,
+            ((uint64_t)g_mac_ram_phys + total_needed <= VIA_UMA_HOLE_START)
+                ? " [below 480 MB UMA hole]" : "");
     kprintf("  Quadra ROM (1 MB): 68k 0x%08X-0x%08X -> Host 0x%08X-0x%08X (writable copy)\n",
             MAC_ROM_BASE, MAC_ROM_BASE + g_mac_rom_size - 1U,
             g_mac_rom_phys, g_mac_rom_phys + g_mac_rom_size - 1U);
@@ -173,7 +276,6 @@ bool mac_memory_init(const multiboot_info_t *mbi,
     kprintf("  Hardware I/O:     68k 0x%08X-0x%08X (VIA1/VIA2/stubs)\n",
             MAC_IO_BASE, MAC_IO_END);
 
-    const vesa_fb_t *fb = vesa_get_fb();
     if (fb->initialized) {
         uint32_t fb_bytes = fb->pitch * fb->height;
         kprintf("  VESA Framebuffer: 68k 0x%08X-0x%08X -> Host %p (%ux%ux%u)\n",

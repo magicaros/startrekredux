@@ -41,6 +41,7 @@ uint32_t mac_traps_get_emulop_count(void);
 uint32_t mac_traps_get_illg_count(void);
 uint32_t mac_traps_get_cacheop_count(void);
 void     mac_traps_reset_stats(void);
+bool     mac_traps_is_post_launch(void);
 
 /* Dump last 20 A-line traps, disassembled PC, SR/IPL, and D0-D7/A0-A7 over COM1 */
 void     mac_traps_dump_diagnostics(const char *reason);

@@ -28,8 +28,8 @@ int16_t gestalt_dispatch(uint32_t selector, uint32_t *response_out) {
         case FOURCC('m','m','u',' '): /* gestaltMMUType: 68040 MMU (4) */
             resp = 4U;
             break;
-        case FOURCC('r','a','m',' '): /* gestaltPhysicalRAMSize: 32 MB */
-        case FOURCC('l','r','a','m'): /* gestaltLogicalRAMSize: 32 MB */
+        case FOURCC('r','a','m',' '): /* gestaltPhysicalRAMSize: 64 MB */
+        case FOURCC('l','r','a','m'): /* gestaltLogicalRAMSize: 64 MB */
             resp = MAC_RAM_SIZE;
             break;
         case FOURCC('p','g','s','z'): /* gestaltLogicalPageSize: 4 KB */

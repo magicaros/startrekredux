@@ -1,0 +1,16 @@
+# =============================================================================
+# GRUB4DOS menu.lst snippet for Project Star Trek Redux (Mac OS 8.1 Bare-Metal)
+# Target: VIA C3 Nehemiah (512 MB RAM / 32 MB UMA = 480 MB usable, Win98 SE C:\)
+#
+# Copy the following files to C:\ (hd0,0):
+#   C:\kernel.elf   (built via: make clean && make RELEASE=1 kernel.elf)
+#   C:\quadra.rom   (1 MB Apple Quadra 650 ROM)
+#   C:\macos81.img  (Mac OS 8.1 HFS disk image; loaded into RAM so C:\ is untouched)
+# =============================================================================
+
+title Project Star Trek Redux (Mac OS 8.1 - Bare-Metal RAM Disk)
+root (hd0,0)
+kernel /kernel.elf
+module /quadra.rom quadra.rom
+module /macos81.img macos81.img
+boot

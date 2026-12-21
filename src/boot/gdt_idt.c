@@ -218,10 +218,10 @@ uint32_t pit_get_ticks(void) {
 }
 
 void x86_isr_dispatch(const x86_regs_t *regs) {
-    kprintf("\n[X86 EXCEPTION #%u] err=0x%08X EIP=0x%08X CS=0x%04X EFLAGS=0x%08X\n",
-            regs->int_no, regs->err_code, regs->eip, regs->cs & 0xFFFFU, regs->eflags);
-    kprintf("  EAX=0x%08X EBX=0x%08X ECX=0x%08X EDX=0x%08X\n",
-            regs->eax, regs->ebx, regs->ecx, regs->edx);
+    kprintf_always("\n[X86 EXCEPTION #%u] err=0x%08X EIP=0x%08X CS=0x%04X EFLAGS=0x%08X\n",
+                   regs->int_no, regs->err_code, regs->eip, regs->cs & 0xFFFFU, regs->eflags);
+    kprintf_always("  EAX=0x%08X EBX=0x%08X ECX=0x%08X EDX=0x%08X\n",
+                   regs->eax, regs->ebx, regs->ecx, regs->edx);
     for (;;) {
         __asm__ volatile ("cli; hlt");
     }
