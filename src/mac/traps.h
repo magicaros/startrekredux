@@ -31,6 +31,14 @@
 #define EMUL_OP_AUDIO_CLOSE     0x7133U
 #define EMUL_OP_AUDIO_COMP      0x7134U
 
+#define EMUL_OP_ETHER_OPEN      0x7140U
+#define EMUL_OP_ETHER_CONTROL   0x7141U
+#define EMUL_OP_ETHER_STATUS    0x7142U
+#define EMUL_OP_ETHER_CLOSE     0x7143U
+#define EMUL_OP_ETHER_READ_PKT  0x7144U
+#define EMUL_OP_ETHER_READ_REST 0x7145U
+#define EMUL_OP_ETHER_PH_PREP   0x7146U
+
 const char *mac_aline_trap_name(uint16_t trap_word);
 
 int  mac_illg_instr_callback(int opcode);

@@ -7,6 +7,7 @@
 #include "cpu/musashi/m68k.h"
 #include "drivers/pci.h"
 #include "drivers/ps2.h"
+#include "drivers/rtl8139.h"
 #include "drivers/serial.h"
 #include "drivers/sound.h"
 #include "drivers/vesa.h"
@@ -273,6 +274,7 @@ void kmain(uint32_t magic, uint32_t mboot_addr) {
     ps2_init();
     pci_scan_bus();
     (void)sound_init();
+    (void)rtl8139_init();
 
     print_memory_map(mbi);
 

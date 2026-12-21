@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "drivers/rtl8139.h"
 #include "drivers/serial.h"
 #include "drivers/vesa.h"
 #include "libc/string.h"
@@ -97,10 +98,23 @@ void nubus_video_init(void) {
     const uint32_t OFF_MODE80_LIST  = 0x0300U;
     const uint32_t OFF_MODE80_VPB   = 0x0320U;
 
+    const uint32_t OFF_ETHER_RSRC      = 0x0400U;
+    const uint32_t OFF_ETHER_TYPE      = 0x0430U;
+    const uint32_t OFF_ETHER_NAME      = 0x0440U;
+    const uint32_t OFF_ETHER_DRVR_DIR  = 0x0460U;
+    const uint32_t OFF_ETHER_DRVR_BLK  = 0x0480U;
+
+    const bool has_eth = rtl8139_is_present();
+
     /* 1. Root sResource Directory @ 0x0000 */
     emit_sref(OFF_DIR + 0x00U, 0x01U, OFF_BOARD_RSRC); /* Board sResource */
     emit_sref(OFF_DIR + 0x04U, 0x80U, OFF_VIDEO_RSRC); /* Video sResource */
-    rom_w32(OFF_DIR + 0x08U, 0xFF000000U);             /* sEndOfList */
+    if (has_eth) {
+        emit_sref(OFF_DIR + 0x08U, 0x81U, OFF_ETHER_RSRC); /* Ethernet sResource */
+        rom_w32(OFF_DIR + 0x0CU, 0xFF000000U);             /* sEndOfList */
+    } else {
+        rom_w32(OFF_DIR + 0x08U, 0xFF000000U);             /* sEndOfList */
+    }
 
     /* 2. Board sResource (ID 0x01) */
     emit_sref(OFF_BOARD_RSRC + 0x00U, 0x01U, OFF_BOARD_TYPE); /* sRsrcType */
@@ -210,7 +224,85 @@ void nubus_video_init(void) {
     rom_w16(vp + 0x24U, cmp_sz);                                /* vpCmpSize */
     rom_w32(vp + 0x26U, 0U);                                    /* vpPlaneBytes */
 
-    /* 6. NuBus Format Block (last 20 bytes: 0x03EC .. 0x03FF -> 0xFEFFFFEC .. 0xFEFFFFFF)
+    /* 5b. Ethernet sResource (ID 0x81: catNetwork / typeEtherNet / drSwApple) when RTL8139 is present */
+    if (has_eth) {
+        emit_sref(OFF_ETHER_RSRC + 0x00U, 0x01U, OFF_ETHER_TYPE);     /* sRsrcType */
+        emit_sref(OFF_ETHER_RSRC + 0x04U, 0x02U, OFF_ETHER_NAME);     /* sRsrcName */
+        emit_sref(OFF_ETHER_RSRC + 0x08U, 0x04U, OFF_ETHER_DRVR_DIR); /* sRsrcDrvrDir */
+        emit_simm(OFF_ETHER_RSRC + 0x0CU, 0x07U, 0x000006U);          /* sRsrcFlags: fOpenAtStart | f32BitMode */
+        emit_simm(OFF_ETHER_RSRC + 0x10U, 0x08U, 0x000002U);          /* sRsrcHWDevId = 2 */
+        rom_w32(OFF_ETHER_RSRC + 0x14U, 0xFF000000U);
+
+        rom_w16(OFF_ETHER_TYPE + 0x00U, 0x0004U); /* catNetwork */
+        rom_w16(OFF_ETHER_TYPE + 0x02U, 0x0001U); /* typeEtherNet */
+        rom_w16(OFF_ETHER_TYPE + 0x04U, 0x0001U); /* drSwApple */
+        rom_w16(OFF_ETHER_TYPE + 0x06U, 0x1001U); /* drHw = custom RTL8139 paravirt */
+        emit_cstr(OFF_ETHER_NAME, "EtherNet");
+
+        /* Driver Directory (sMacOS68020 = 0x02) -> .ENET DRVR */
+        emit_sref(OFF_ETHER_DRVR_DIR + 0x00U, 0x02U, OFF_ETHER_DRVR_BLK);
+        rom_w32(OFF_ETHER_DRVR_DIR + 0x04U, 0xFF000000U);
+
+        const uint32_t edrv_len = 0x90U;
+        rom_w32(OFF_ETHER_DRVR_BLK, edrv_len + 4U);
+        uint32_t ed = OFF_ETHER_DRVR_BLK + 4U;
+
+        rom_w16(ed + 0x00U, 0x4F00U); /* drvrFlags */
+        rom_w16(ed + 0x02U, 0x0000U); /* drvrDelay */
+        rom_w16(ed + 0x04U, 0x0000U); /* drvrEMask */
+        rom_w16(ed + 0x06U, 0x0000U); /* drvrMenu */
+        rom_w16(ed + 0x08U, 0x0030U); /* drvrOpen */
+        rom_w16(ed + 0x0AU, 0x0038U); /* drvrPrime */
+        rom_w16(ed + 0x0CU, 0x0040U); /* drvrControl */
+        rom_w16(ed + 0x0EU, 0x0060U); /* drvrStatus */
+        rom_w16(ed + 0x10U, 0x0080U); /* drvrClose */
+
+        static const char edrv_name[] = ".ENET";
+        rom_w8(ed + 0x12U, 5U);
+        for (uint32_t i = 0; i < 5U; i++) {
+            rom_w8(ed + 0x13U + i, (uint8_t)edrv_name[i]);
+        }
+
+        /* Open (+0x30): EMUL_OP_ETHER_OPEN; rts */
+        rom_w16(ed + 0x30U, EMUL_OP_ETHER_OPEN);
+        rom_w16(ed + 0x32U, 0x4E75U);
+
+        /* Prime (+0x38): moveq #0, d0; rts */
+        rom_w16(ed + 0x38U, 0x7000U);
+        rom_w16(ed + 0x3AU, 0x4E75U);
+
+        /* Control (+0x40): EMUL_OP_ETHER_CONTROL; btst #9, 6(A0); bne.s rts;
+         *                  tst.w d0; bgt.s rts; movea.l $08FC.w, A2; jmp (A2); rts */
+        rom_w16(ed + 0x40U, EMUL_OP_ETHER_CONTROL);
+        rom_w16(ed + 0x42U, 0x0828U);
+        rom_w16(ed + 0x44U, 0x0009U);
+        rom_w16(ed + 0x46U, 0x0006U);
+        rom_w16(ed + 0x48U, 0x660AU);
+        rom_w16(ed + 0x4AU, 0x4A40U);
+        rom_w16(ed + 0x4CU, 0x6E06U);
+        rom_w16(ed + 0x4EU, 0x2478U);
+        rom_w16(ed + 0x50U, 0x08FCU);
+        rom_w16(ed + 0x52U, 0x4ED2U);
+        rom_w16(ed + 0x54U, 0x4E75U);
+
+        /* Status (+0x60): EMUL_OP_ETHER_STATUS; btst #9, 6(A0); bne.s rts;
+         *                 movea.l $08FC.w, A2; jmp (A2); rts */
+        rom_w16(ed + 0x60U, EMUL_OP_ETHER_STATUS);
+        rom_w16(ed + 0x62U, 0x0828U);
+        rom_w16(ed + 0x64U, 0x0009U);
+        rom_w16(ed + 0x66U, 0x0006U);
+        rom_w16(ed + 0x68U, 0x6606U);
+        rom_w16(ed + 0x6AU, 0x2478U);
+        rom_w16(ed + 0x6CU, 0x08FCU);
+        rom_w16(ed + 0x6EU, 0x4ED2U);
+        rom_w16(ed + 0x70U, 0x4E75U);
+
+        /* Close (+0x80): EMUL_OP_ETHER_CLOSE; rts */
+        rom_w16(ed + 0x80U, EMUL_OP_ETHER_CLOSE);
+        rom_w16(ed + 0x82U, 0x4E75U);
+    }
+
+    /* 6. NuBus Format Block (last 20 bytes: 0x07EC .. 0x07FF -> 0xFEFFFFEC .. 0xFEFFFFFF)
      *    fhDirOffset uses a 24-bit signed offset in the LOW 3 bytes with HIGH BYTE = 0x00!
      */
     const uint32_t fh = NUBUS_DECL_ROM_SIZE - 20U;
@@ -228,10 +320,11 @@ void nubus_video_init(void) {
     g_decl_crc = compute_nubus_crc();
     rom_w32(fh + 0x08U, g_decl_crc);
 
-    kprintf("[NUBUS] Slot 0x%02X Declaration ROM built @ 0x%08X-0x%08X (len=%u, dirOff=0x%08X, CRC=0x%08X, %ux%ux%u, FB=0x%08X)\n",
+    kprintf("[NUBUS] Slot 0x%02X Declaration ROM built @ 0x%08X-0x%08X (len=%u, dirOff=0x%08X, CRC=0x%08X, %ux%ux%u, FB=0x%08X, eth=%s)\n",
             NUBUS_VIDEO_SLOT, NUBUS_DECL_ROM_BASE, NUBUS_DECL_ROM_END,
             NUBUS_DECL_ROM_SIZE, (uint32_t)dir_rel & 0x00FFFFFFU,
-            g_decl_crc, width, height, (uint32_t)bpp, NUBUS_VIDEO_FB_BASE);
+            g_decl_crc, width, height, (uint32_t)bpp, NUBUS_VIDEO_FB_BASE,
+            has_eth ? "catNetwork/.ENET" : "none");
 }
 
 uint8_t nubus_decl_rom_read8(uint32_t offset) {

@@ -7,6 +7,7 @@
 #include "cpu/musashi/m68k.h"
 #include "drivers/serial.h"
 #include "mac/audio_driver.h"
+#include "mac/ether_driver.h"
 #include "mac/memory.h"
 #include "mac/time_mgr.h"
 
@@ -105,6 +106,7 @@ bool via_timer_service_pending_vbl(void) {
     time_mgr_tick_vbl();
     time_mgr_service_vbl_queue();
     audio_driver_vbl_tick();
+    ether_driver_poll();
 
     /* Latch VIA1 VBL interrupt flag (bit 1) and assert 68040 Level-1 IRQ */
     g_via1_ifr |= 0x82U;

@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "drivers/rtl8139.h"
 #include "drivers/serial.h"
 #include "mac/memory.h"
 
@@ -77,7 +78,10 @@ int16_t gestalt_dispatch(uint32_t selector, uint32_t *response_out) {
         case FOURCC('k','b','d',' '): /* gestaltKeyboardType: Apple Extended ADB (5) */
             resp = 5U;
             break;
-        case FOURCC('a','t','l','k'): /* gestaltAppleTalkVersion: none */
+        case FOURCC('a','t','l','k'): /* gestaltAppleTalkVersion */
+            if (rtl8139_is_present()) {
+                return GESTALT_UNDEF_SELECTOR; /* Let Open Transport provide real version */
+            }
             resp = 0U;
             break;
         default:

@@ -50,6 +50,7 @@ C_SRCS   := src/kernel.c \
             src/drivers/ahci.c \
             src/drivers/sound.c \
             src/drivers/via_ac97.c \
+            src/drivers/rtl8139.c \
             src/mac/memory.c \
             src/mac/rom_patches.c \
             src/mac/traps.c \
@@ -60,6 +61,7 @@ C_SRCS   := src/kernel.c \
             src/mac/via_timer.c \
             src/mac/disk_driver.c \
             src/mac/audio_driver.c \
+            src/mac/ether_driver.c \
             src/mac/adb_bridge.c \
             $(MUSASHI_DIR)/m68kcpu.c \
             $(M68KOPS_C) \

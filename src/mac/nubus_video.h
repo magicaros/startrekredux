@@ -11,8 +11,8 @@
 #define NUBUS_VIDEO_FB_BASE  0xFE000000U
 #define NUBUS_VIDEO_FB_END   0xFE7FFFFFU /* 8 MB framebuffer alias */
 
-#define NUBUS_DECL_ROM_SIZE  0x00000400U /* Compact 1 KB Declaration ROM */
-#define NUBUS_DECL_ROM_BASE  0xFEFFFC00U /* 0xFEFFFC00 .. 0xFEFFFFFF */
+#define NUBUS_DECL_ROM_SIZE  0x00000800U /* Compact 2 KB Declaration ROM (Video + Ethernet) */
+#define NUBUS_DECL_ROM_BASE  0xFEFFF800U /* 0xFEFFF800 .. 0xFEFFFFFF */
 #define NUBUS_DECL_ROM_END   0xFEFFFFFFU
 
 /* Build the 1 KB Slot 0x0E NuBus Declaration ROM with valid sResources & CRC */

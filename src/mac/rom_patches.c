@@ -11,6 +11,7 @@
 #include "mac/adb_bridge.h"
 #include "mac/audio_driver.h"
 #include "mac/disk_driver.h"
+#include "mac/ether_driver.h"
 #include "mac/memory.h"
 #include "mac/nubus_video.h"
 #include "mac/time_mgr.h"
@@ -399,6 +400,17 @@ bool rom_patches_apply(void) {
     rom_write_be32(rom, 0x0CA2CAU, MAC_PV_AREA_BASE + 0x3A90U);
     rom_write_be16(rom, 0x0CA2CEU, 0x4E75U); /* rts */
 
+    /* 0x0CA300..0x0CA31A: .ENET Protocol Handler & ReadPacket/ReadRest trampolines */
+    rom_write_be16(rom, 0x0CA300U, EMUL_OP_ETHER_PH_PREP);
+    rom_write_be16(rom, 0x0CA302U, 0x4E92U); /* jsr (a2) */
+    rom_write_be16(rom, 0x0CA304U, 0x4E75U); /* rts */
+
+    rom_write_be16(rom, 0x0CA310U, 0x6004U); /* bra.s +4 -> 0x0CA316 (ReadPacket entry) */
+    rom_write_be16(rom, 0x0CA312U, EMUL_OP_ETHER_READ_REST); /* ReadRest = ReadPacket + 2 */
+    rom_write_be16(rom, 0x0CA314U, 0x4E75U); /* rts */
+    rom_write_be16(rom, 0x0CA316U, EMUL_OP_ETHER_READ_PKT);  /* ReadPacket body */
+    rom_write_be16(rom, 0x0CA318U, 0x4E75U); /* rts */
+
     /*
      * 3j. Disable built-in Slot 0x09 DAFB/RBV/V8/TIM video sResources inside the
      *     Quadra ROM's internal Declaration ROM (Format Block @ rom_size - 20).
@@ -752,6 +764,7 @@ void rom_patches_handle_boot_emulop(void) {
     video_driver_install();
     disk_driver_install();
     audio_driver_install();
+    ether_driver_install();
     adb_bridge_install();
     audio_driver_play_startup_chime();
 

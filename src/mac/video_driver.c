@@ -428,6 +428,30 @@ int16_t video_driver_status(uint32_t pb_addr, uint32_t dce_addr) {
                 mac_mem_write32(cs_param + 12U, 0U);                 /* csReserved */
             }
             break;
+        case CSC_GET_NEXT_RES: /* csCode=17 (cscGetNextResolution): VDResolutionInfoRec */
+            if (cs_param != 0U) {
+                uint32_t prev_id = mac_mem_read32(cs_param + 0U);
+                if (prev_id == 0xFFFFFFFEU || prev_id == 0U) {
+                    /* kDisplayModeIDFindFirstResolution (0xFFFFFFFE) / kDisplayModeIDCurrent (0) */
+                    mac_mem_write32(cs_param + 4U,  0x80U);            /* csDisplayModeID */
+                    mac_mem_write32(cs_param + 8U,  g_vid_width);      /* csHorizontalPixels (800) */
+                    mac_mem_write32(cs_param + 12U, g_vid_height);     /* csVerticalLines (600) */
+                    mac_mem_write32(cs_param + 16U, 60U << 16);        /* csRefreshRate (60 Hz) */
+                    mac_mem_write16(cs_param + 20U, 0x80U);            /* csMaxDepthMode (32-bpp) */
+                    mac_mem_write32(cs_param + 22U, 0U);               /* csResolutionFlags */
+                    mac_mem_write32(cs_param + 26U, 0U);               /* csReserved */
+                } else {
+                    /* kDisplayModeIDNoMoreResolutions (0xFFFFFFFD): terminate cleanly */
+                    mac_mem_write32(cs_param + 4U,  0xFFFFFFFDU);
+                    mac_mem_write32(cs_param + 8U,  0U);
+                    mac_mem_write32(cs_param + 12U, 0U);
+                    mac_mem_write32(cs_param + 16U, 0U);
+                    mac_mem_write16(cs_param + 20U, 0U);
+                    mac_mem_write32(cs_param + 22U, 0U);
+                    mac_mem_write32(cs_param + 26U, 0U);
+                }
+            }
+            break;
         case CSC_GET_CONNECTION: /* csCode=12: VDDisplayConnectInfoRec */
             if (cs_param != 0U) {
                 mac_mem_write16(cs_param + 0U, 6U);          /* csDisplayType = kMultiModeCRT2Connect */
@@ -472,10 +496,20 @@ int16_t video_driver_status(uint32_t pb_addr, uint32_t dce_addr) {
             }
             break;
         case CSC_GET_GRAY:
-        case CSC_GET_INTERRUPT:
-        case CSC_GET_ENTRIES:
-        default:
+            if (cs_param != 0U) {
+                mac_mem_write8(cs_param + 0U, 0U); /* Color mode */
+            }
             break;
+        case CSC_GET_INTERRUPT:
+            if (cs_param != 0U) {
+                mac_mem_write8(cs_param + 0U, 0U); /* VBL interrupts enabled */
+            }
+            break;
+        case CSC_GET_ENTRIES:
+            break;
+        default:
+            mac_mem_write16(pb_addr + 16U, (uint16_t)-18); /* statusErr */
+            return -18;
     }
     mac_mem_write16(pb_addr + 16U, 0U); /* ioResult = noErr */
     return 0;

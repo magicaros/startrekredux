@@ -5,11 +5,13 @@
 #include <stdint.h>
 
 #include "cpu/musashi/m68k.h"
+#include "drivers/rtl8139.h"
 #include "drivers/serial.h"
 #include "libc/string.h"
 #include "mac/adb_bridge.h"
 #include "mac/audio_driver.h"
 #include "mac/disk_driver.h"
+#include "mac/ether_driver.h"
 #include "mac/gestalt.h"
 #include "mac/memory.h"
 #include "mac/rom_patches.h"
@@ -292,6 +294,34 @@ static int handle_emul_op(uint16_t op) {
             audio_driver_sdev_dispatch();
             return 1;
 
+        case EMUL_OP_ETHER_OPEN:
+            m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)ether_driver_open(a0, a1));
+            return 1;
+
+        case EMUL_OP_ETHER_CONTROL:
+            m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)ether_driver_control(a0, a1));
+            return 1;
+
+        case EMUL_OP_ETHER_STATUS:
+            m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)ether_driver_status(a0, a1));
+            return 1;
+
+        case EMUL_OP_ETHER_CLOSE:
+            m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)ether_driver_close(a0, a1));
+            return 1;
+
+        case EMUL_OP_ETHER_READ_PKT:
+            ether_driver_handle_read_packet(false);
+            return 1;
+
+        case EMUL_OP_ETHER_READ_REST:
+            ether_driver_handle_read_packet(true);
+            return 1;
+
+        case EMUL_OP_ETHER_PH_PREP:
+            ether_driver_handle_ph_prep();
+            return 1;
+
         default:
             kprintf("  [EMUL_OP] Unhandled 0x%04X @ PC=0x%08X\n",
                     op, m68k_get_reg(NULL, M68K_REG_PPC));
@@ -445,6 +475,8 @@ static int handle_aline_trap(uint16_t op) {
                 }
                 /* Register our Sound Manager 3.x 'sdev' Built-in Sound Output Component */
                 audio_driver_request_sdev_register();
+                /* Ensure .ENET DCE is bound in the post-StartInit Unit Table if RTL8139 is present */
+                ether_driver_ensure_installed();
             }
         }
     } else if (op == 0xA8A1U) {
@@ -505,13 +537,27 @@ static int handle_aline_trap(uint16_t op) {
                         drv[i] = (char)mac_mem_read8(name_ptr + 1U + i);
                     }
                     drv[len] = '\0';
-                    if (strcmp(drv, ".MPP") == 0 ||
+                    if (strcmp(drv, ".ENET") == 0 && rtl8139_is_present()) {
+                        ether_driver_ensure_installed();
+                        return 0; /* Allow native _Open to open our paravirt .ENET DCE */
+                    }
+                    if (!rtl8139_is_present() && (
+                        strcmp(drv, ".MPP") == 0 ||
                         strcmp(drv, ".XPP") == 0 ||
                         strcmp(drv, ".ATP") == 0 ||
                         strcmp(drv, ".LTalk") == 0 ||
                         strcmp(drv, ".ENET") == 0 ||
                         strcmp(drv, ".Infra") == 0 ||
-                        strcmp(drv, ".AppleTalk") == 0) {
+                        strcmp(drv, ".AppleTalk") == 0)) {
+                        kprintf("  [NET] Declining _Open(0x%04X, \"%s\") -> portNotCf (-98)\n",
+                                (uint32_t)op, drv);
+                        mac_mem_write16(a0 + 16U, (uint16_t)(int16_t)-98);
+                        m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)-98);
+                        return 1;
+                    }
+                    if (rtl8139_is_present() && (
+                        strcmp(drv, ".LTalk") == 0 ||
+                        strcmp(drv, ".Infra") == 0)) {
                         kprintf("  [NET] Declining _Open(0x%04X, \"%s\") -> portNotCf (-98)\n",
                                 (uint32_t)op, drv);
                         mac_mem_write16(a0 + 16U, (uint16_t)(int16_t)-98);
@@ -573,8 +619,7 @@ static int handle_aline_trap(uint16_t op) {
             m68k_set_reg(M68K_REG_D0, 0U);
             return 1;
 
-        case 0xA05D: /* _SwapMMUMode: always 32-bit clean */
-        case 0xA05E: /* _GetMMUMode */
+        case 0xA05D: /* _SwapMMUMode: always 32-bit clean (note: 0xA05E is _NMInstall, NOT _GetMMUMode!) */
             mac_mem_write8(0x0CB0U, 1U); /* MMUFlags */
             mac_mem_write8(0x0CB2U, 1U); /* MMU32Bit (do NOT touch 0x0CB3 BoxFlag!) */
             m68k_set_reg(M68K_REG_D0, 1U);
@@ -635,6 +680,7 @@ static int handle_aline_trap(uint16_t op) {
             m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)pmgr_dispatch(op, a0));
             return 1;
 
+        case 0xA098:
         case 0xA198: { /* _HWPriv: cache/MMU/power control (flat emulated RAM -> clean noErr) */
             uint16_t sel = (uint16_t)(d0 & 0xFFFFU);
             if (sel == 0U || sel == 2U) {
@@ -651,7 +697,7 @@ static int handle_aline_trap(uint16_t op) {
                 return 0;
             }
             uint16_t sel = (uint16_t)(d0 & 0xFFFFU);
-            if (g_memdisp_logs < 16U) {
+            if (g_memdisp_logs < 32U || sel > 4U) {
                 g_memdisp_logs++;
                 kprintf("  [MEMDISP] sel=0x%04X A0=0x%08X A1=0x%08X PC=0x%08X\n",
                         (uint32_t)sel, a0, m68k_get_reg(NULL, M68K_REG_A1), pc);
@@ -664,12 +710,18 @@ static int handle_aline_trap(uint16_t op) {
             return 1;
         }
 
-        case 0xA1AD: { /* _Gestalt: override VM/PMgr selectors, delegate others to ROM */
+        case 0xA1AD: { /* _Gestalt: override VM/PMgr/RAM selectors, delegate others to ROM */
             uint32_t resp = 0;
             if (d0 == 0x766D2020U || d0 == 0x706D6772U) { /* 'vm  ' or 'pmgr' */
                 int16_t err = gestalt_dispatch(d0, &resp);
                 m68k_set_reg(M68K_REG_A0, resp);
                 m68k_set_reg(M68K_REG_D0, (uint32_t)(int32_t)err);
+                return 1;
+            }
+            if (d0 == 0x6C72616DU || d0 == 0x72616D20U) { /* 'lram' or 'ram ' */
+                /* Always report true 64 MB RAM even before post-StartInit .EDisk cleanup */
+                m68k_set_reg(M68K_REG_A0, MAC_RAM_SIZE);
+                m68k_set_reg(M68K_REG_D0, 0U);
                 return 1;
             }
             return 0;
