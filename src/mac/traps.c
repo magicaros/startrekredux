@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "cpu/musashi/m68k.h"
+#include "drivers/rtc.h"
 #include "drivers/rtl8139.h"
 #include "drivers/serial.h"
 #include "libc/string.h"
@@ -39,6 +40,7 @@ static uint32_t g_last_blink_vbl = 0;
 static bool     g_blink_phase    = true;
 static bool     g_memdisp_active = false;
 static uint32_t g_memdisp_logs   = 0;
+static int32_t  g_rtc_offset     = 0;
 
 bool mac_traps_is_post_launch(void) {
     return g_memdisp_active;
@@ -473,6 +475,8 @@ static int handle_aline_trap(uint16_t op) {
                                 gtab, old_ram, old_lram, MAC_RAM_SIZE, old_edisk, fixed_cnt);
                     }
                 }
+                /* Refresh Time ($020C) from live CMOS RTC so Finder sees the real date/time */
+                mac_mem_write32(MAC_LM_TIME, (uint32_t)((int32_t)rtc_get_mac_time() + g_rtc_offset));
                 /* Register our Sound Manager 3.x 'sdev' Built-in Sound Output Component */
                 audio_driver_request_sdev_register();
                 /* Ensure .ENET DCE is bound in the post-StartInit Unit Table if RTL8139 is present */
@@ -567,6 +571,24 @@ static int handle_aline_trap(uint16_t op) {
                 }
             }
             return 0;
+        }
+
+        case 0xA039: { /* _ReadDateTime: A0 = &secs (uint32_t), also updates Time ($020C) */
+            uint32_t now = (uint32_t)((int32_t)rtc_get_mac_time() + g_rtc_offset);
+            mac_mem_write32(MAC_LM_TIME, now);
+            if (a0 >= 0x100U && a0 + 4U <= MAC_RAM_SIZE) {
+                mac_mem_write32(a0, now);
+            }
+            m68k_set_reg(M68K_REG_D0, 0U); /* noErr */
+            return 1;
+        }
+
+        case 0xA03A: { /* _SetDateTime: D0 = new Mac epoch seconds */
+            uint32_t raw = rtc_get_mac_time();
+            g_rtc_offset = (int32_t)(d0 - raw);
+            mac_mem_write32(MAC_LM_TIME, d0);
+            m68k_set_reg(M68K_REG_D0, 0U); /* noErr */
+            return 1;
         }
 
         case 0xA051: { /* _ReadXPRam: D0 = (count << 16) | offset, A0 = dst */

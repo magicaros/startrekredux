@@ -121,6 +121,12 @@ uint32_t rtc_to_mac_epoch(const rtc_datetime_t *dt) {
     return (uint32_t)secs;
 }
 
+uint32_t rtc_get_mac_time(void) {
+    rtc_datetime_t dt;
+    rtc_read_datetime(&dt);
+    return rtc_to_mac_epoch(&dt);
+}
+
 uint32_t rtc_init_mac_time(void) {
     rtc_datetime_t dt;
     rtc_read_datetime(&dt);

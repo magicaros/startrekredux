@@ -20,4 +20,7 @@ uint32_t rtc_to_mac_epoch(const rtc_datetime_t *dt);
 /* Read CMOS RTC, log date/time, and return Mac 1904-epoch seconds */
 uint32_t rtc_init_mac_time(void);
 
+/* Quietly read live CMOS RTC and return Mac 1904-epoch seconds */
+uint32_t rtc_get_mac_time(void);
+
 #endif /* STAR_TREK_DRIVERS_RTC_H */
